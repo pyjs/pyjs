@@ -62,6 +62,9 @@
   incompatible override signatures report compilation errors. Existing
   collection-field restrictions remain unchanged.
 
+- Release tooling prints absolute npm archive paths so publication treats them
+  as local files rather than GitHub repository shorthand.
+
 ## 0.5.0
 
 Release highlights and installation instructions are in

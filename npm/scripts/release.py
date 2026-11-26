@@ -331,7 +331,7 @@ def main() -> None:
             include_launcher=arguments.include_launcher,
         )
     elif arguments.command == "archive":
-        print(verified_archive(arguments.directory, arguments.package))
+        print(verified_archive(arguments.directory, arguments.package).resolve())
     elif arguments.command == "python":
         prepare_python_artifact(arguments.packages, arguments.destination)
     elif arguments.command == "verify-python":

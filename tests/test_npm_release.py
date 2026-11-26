@@ -294,7 +294,7 @@ def test_shared_runtime_build_checks_python_packages_and_can_avoid_pr_archives()
 
 
 @pytest.mark.parametrize("include_launcher", [False, True])
-def test_arm64_artifact_verifies_checksum(tmp_path, include_launcher):
+def test_arm64_artifact_verifies_checksum(tmp_path, include_launcher, monkeypatch, capsys):
     packages = tmp_path / "packages"
     packages.mkdir()
     target = TARGETS["linux-arm64"]
@@ -331,6 +331,10 @@ def test_arm64_artifact_verifies_checksum(tmp_path, include_launcher):
     }
     assert (destination / "cli.tgz").exists() is include_launcher
     assert verified_archive(destination, target.package_name) == destination / "runtime.tgz"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["release.py", "archive", "artifact", target.package_name])
+    release.main()
+    assert capsys.readouterr().out == str(destination / "runtime.tgz") + "\n"
     (destination / "runtime.tgz").write_bytes(b"corrupt")
     with pytest.raises(RuntimeError, match="Checksum failed for runtime.tgz"):
         verified_archive(destination, target.package_name)
