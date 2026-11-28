@@ -175,8 +175,8 @@ class DialogContent(Widget):
         )
         if scrollable:
             surface_style["class"] += " " + tw(
-                "max-h-dvh overflow-y-auto overscroll-contain "
-                "data-[placement=center]:max-h-[calc(100dvh-2rem)]"
+                "max-h-dvh overflow-y-auto overscroll-contain py-[min(1.5rem,4dvh)] "
+                "data-[placement=center]:max-h-[calc(100dvh-min(2rem,4dvh))]"
             )["class"]
             content_style["class"] += " " + tw("max-h-none")["class"]
         surface = div(

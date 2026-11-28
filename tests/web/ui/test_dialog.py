@@ -21,8 +21,8 @@ def test_dialog_scroll_policy_is_opt_in_and_server_rendered():
     assert "overflow-y-auto" not in DialogContent("Default").surface.className
     assert DialogContent("Long form", scrollable=True).surface.className == (
         "relative flex flex-col gap-4 p-6 data-[placement=left]:h-full "
-        "data-[placement=right]:h-full max-h-dvh overflow-y-auto overscroll-contain "
-        "data-[placement=center]:max-h-[calc(100dvh-2rem)]")
+        "data-[placement=right]:h-full max-h-dvh overflow-y-auto overscroll-contain py-[min(1.5rem,4dvh)] "
+        "data-[placement=center]:max-h-[calc(100dvh-min(2rem,4dvh))]")
 
 
 @pytest.mark.pyjs_python

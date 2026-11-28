@@ -71,7 +71,8 @@ class ChoiceComposition(Widget):
                     "Choose an active project. Its stable key is submitted, not its label."),
                 self.picker,
                 div(tw("flex flex-wrap items-center gap-2"),
-                    span(tw("text-xs text-slate-500"), "Preview request states:"), self.load, self.fail))))
+                    span(tw("text-xs text-slate-500"), "Preview request states:"), self.load, self.fail),
+                scrollable=True)))
         self.add(tw("mx-auto grid max-w-3xl gap-6 p-6 text-slate-950"),
                  tag("h1", tw("text-2xl font-semibold"), "Choice composition"),
                  tag("p", tw("text-sm text-slate-500"),

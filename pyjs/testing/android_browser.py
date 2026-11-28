@@ -155,7 +155,6 @@ class AndroidBrowser:
             self.metadata.update(device=self.device.identifier, browser=version,
                                  android_api=await self.adb('shell', 'getprop', 'ro.build.version.sdk'),
                                  ime=await self.adb('shell', 'settings', 'get', 'secure', 'default_input_method'))
-            await self.wait_for_window()
             return self
         except BaseException as error:
             await _finish(self._exit(error, "startup"))
@@ -195,6 +194,13 @@ class AndroidBrowser:
                 socket = self.endpoint.replace('http:', 'ws:') + '/devtools/page/' + target_id
                 await _finish(CDPSession.open(socket), retain)
                 await page.initialize()
+            # A cold Chrome can keep its splash up until it has a page to draw.
+            await page.bring_to_front()
+            await self.wait_for_window()
+            await page.wait_for(
+                'document.hasFocus() && document.visibilityState === "visible"',
+                'Chrome page focus (dismiss native Chrome first-run prompts in the test AVD)',
+            )
         except BaseException as error:
             try:
                 await _finish(self._failed_page(page, target_id, error))
@@ -202,11 +208,6 @@ class AndroidBrowser:
                 if not isinstance(error, asyncio.CancelledError):
                     raise
             raise
-        await page.bring_to_front()
-        await page.wait_for(
-            'document.hasFocus() && document.visibilityState === "visible"',
-            'Chrome page focus (dismiss native Chrome first-run prompts in the test AVD)',
-        )
         return page
 
     async def _target_command(self, method, **params):
