@@ -13,7 +13,7 @@ from pyjs.server.pagination import Page
 from pyjs.web.crypto import crypto
 from pyjs.web.dom import Element
 from pyjs.web.domx import ProxyElement, form, input, tag, tw
-from pyjs.web.html import HTMLInputElement
+from pyjs.web.html import HTMLElement, HTMLFormElement, HTMLInputElement
 from pyjs.web.ui.date import iso_date
 from pyjs.web.ui.field import FieldError
 
@@ -63,29 +63,32 @@ def parse_date_value(value: str) -> date:
 
 
 @js
-def input_control(element: Element) -> HTMLInputElement:
-    if isinstance(element, HTMLInputElement):
+def field_control(element: Element) -> HTMLElement:
+    """Recover the marked control from server-rendered field markup."""
+    if isinstance(element, HTMLElement) and element.hasAttribute("data-model-control"):
         return element
     for child in element.children:
         try:
-            return input_control(child)
-        except Exception:
+            return field_control(child)
+        except ValueError:
             pass
-    raise ValueError("Model field does not contain an input control.")
+    raise ValueError("Model field does not contain a control.")
 
 
-@input_control.client
-def input_control(element: Element) -> HTMLInputElement:
-    if isinstance(element, HTMLInputElement):
+@field_control.client
+def field_control(element: Element) -> HTMLElement:
+    if isinstance(element, HTMLElement) and element.hasAttribute("data-model-control"):
         return element
     control = element.querySelector("[data-model-control]")
-    if not isinstance(control, HTMLInputElement):
-        raise ValueError("Model field does not contain an input control.")
+    if not isinstance(control, HTMLElement):
+        raise ValueError("Model field does not contain a control.")
     return control
 
 
 @js
-class ModelField:
+class _FormField:
+    """PyJS emits a class per specialization. Forms dispatch through their shared base."""
+
     def __init__(
         self,
         label: str = "",
@@ -99,13 +102,13 @@ class ModelField:
         self.required = required
         self.nullable = nullable
 
-    def create(self, model: BaseModel) -> Element:
-        raise TypeError("ModelField.create() must be overridden.")
+    def create_control(self, model: BaseModel) -> HTMLElement:
+        raise TypeError("ModelField.create_control() must be overridden.")
 
-    def read(self, element: Element) -> object:
+    def read(self, control: HTMLElement) -> object:
         raise TypeError("ModelField.read() must be overridden.")
 
-    def update(self, element: Element, model: BaseModel):
+    def update(self, control: HTMLElement, model: BaseModel):
         raise TypeError("ModelField.update() must be overridden.")
 
     @nojs
@@ -124,23 +127,32 @@ class ModelField:
         self.required = model_field.is_required()
         self.nullable = _allows_none(model_field.annotation)
 
-    def wrap(self, control: HTMLInputElement) -> Element:
+    def wrap(self, control: HTMLElement) -> Element:
+        if isinstance(control, HTMLInputElement):
+            if control.getAttribute("type") == "hidden":
+                return control
+            wrapper = "label"
+            caption = tag("span", self.label)
+        else:
+            # Rich custom controls contain their own inputs/buttons. A wrapping
+            # label would contain several labelable descendants, which HTML forbids.
+            identifier = control.getAttribute("id") or "model-control-" + crypto.randomUUID()
+            control.setAttribute("id", identifier)
+            wrapper = "div"
+            caption = tag("label", {"for": identifier}, self.label)
         return tag(
-            "label",
+            wrapper,
             tw("grid gap-2 text-sm font-medium text-slate-900"),
-            tag("span", self.label),
+            caption,
             control,
         )
 
-    def error_control(self, element: Element) -> HTMLInputElement | None:
-        try:
-            return input_control(element)
-        except Exception:
-            return None
+    def error_control(self, control: HTMLElement) -> HTMLElement | None:
+        return control
 
     def mark_invalid(
         self,
-        control: HTMLInputElement,
+        control: HTMLElement,
         error_id: str,
     ):
         control.setAttribute("aria-invalid", "true")
@@ -150,8 +162,26 @@ class ModelField:
         else:
             control.setAttribute("aria-describedby", described_by + " " + error_id)
 
+
 @js
-class TextModelField(ModelField):
+class ModelField[Control: HTMLElement](_FormField):
+    """Create a control per form. Read, update and validate that same control."""
+
+    def create_control(self, model: BaseModel) -> Control:
+        raise TypeError("ModelField.create_control() must be overridden.")
+
+    def error_control(self, control: Control) -> HTMLElement | None:
+        return control
+
+    def read(self, control: Control) -> object:
+        raise TypeError("ModelField.read() must be overridden.")
+
+    def update(self, control: Control, model: BaseModel):
+        raise TypeError("ModelField.update() must be overridden.")
+
+
+@js
+class TextModelField(ModelField[HTMLInputElement]):
     def __init__(
         self,
         label: str = "",
@@ -166,7 +196,7 @@ class TextModelField(ModelField):
         self.max_length = max_length
         self.hidden = hidden
 
-    def create(self, model: BaseModel) -> Element:
+    def create_control(self, model: BaseModel) -> HTMLInputElement:
         input_type = "hidden" if self.hidden else "text"
         attributes = {
             "data-model-control": "",
@@ -190,23 +220,20 @@ class TextModelField(ModelField):
         if self.max_length > 0:
             control.setAttribute("maxlength", str(self.max_length))
         self.update(control, model)
-        if self.hidden:
-            return control
-        return self.wrap(control)
+        return control
 
-    def read(self, element: Element) -> object:
-        value = input_control(element).value
+    def read(self, control: HTMLInputElement) -> object:
+        value = control.value
         if self.nullable and value == "":
             return None
         return value
 
-    def error_control(self, element: Element) -> HTMLInputElement | None:
+    def error_control(self, control: HTMLInputElement) -> HTMLElement | None:
         if self.hidden:
             return None
-        return super().error_control(element)
+        return control
 
-    def update(self, element: Element, model: BaseModel):
-        control = input_control(element)
+    def update(self, control: HTMLInputElement, model: BaseModel):
         value = text_model_value(model, self.name)
         if value is None:
             control.value = ""
@@ -230,8 +257,8 @@ class TextModelField(ModelField):
 
 
 @js
-class BooleanModelField(ModelField):
-    def create(self, model: BaseModel) -> Element:
+class BooleanModelField(ModelField[HTMLInputElement]):
+    def create_control(self, model: BaseModel) -> HTMLInputElement:
         control = input(
             tw("size-4 rounded border border-slate-300 accent-slate-950"),
             {
@@ -243,13 +270,12 @@ class BooleanModelField(ModelField):
         if self.required:
             control.setAttribute("required", "")
         self.update(control, model)
-        return self.wrap(control)
+        return control
 
-    def read(self, element: Element) -> object:
-        return input_control(element).checked
+    def read(self, control: HTMLInputElement) -> object:
+        return control.checked
 
-    def update(self, element: Element, model: BaseModel):
-        control = input_control(element)
+    def update(self, control: HTMLInputElement, model: BaseModel):
         control.checked = boolean_model_value(model, self.name)
         if control.checked:
             control.setAttribute("checked", "")
@@ -266,7 +292,7 @@ class BooleanModelField(ModelField):
 
 
 @js
-class IntegerModelField(ModelField):
+class IntegerModelField(ModelField[HTMLInputElement]):
     def __init__(
         self,
         label: str = "",
@@ -279,7 +305,7 @@ class IntegerModelField(ModelField):
         super().__init__(label, name=name, required=required, nullable=nullable)
         self.hidden = hidden
 
-    def create(self, model: BaseModel) -> Element:
+    def create_control(self, model: BaseModel) -> HTMLInputElement:
         input_type = "hidden" if self.hidden else "number"
         attributes = {
             "data-model-control": "",
@@ -301,23 +327,20 @@ class IntegerModelField(ModelField):
         if self.required:
             control.setAttribute("required", "")
         self.update(control, model)
-        if self.hidden:
-            return control
-        return self.wrap(control)
+        return control
 
-    def read(self, element: Element) -> object:
-        value = input_control(element).value
+    def read(self, control: HTMLInputElement) -> object:
+        value = control.value
         if self.nullable and value == "":
             return None
         return int(value)
 
-    def error_control(self, element: Element) -> HTMLInputElement | None:
+    def error_control(self, control: HTMLInputElement) -> HTMLElement | None:
         if self.hidden:
             return None
-        return super().error_control(element)
+        return control
 
-    def update(self, element: Element, model: BaseModel):
-        control = input_control(element)
+    def update(self, control: HTMLInputElement, model: BaseModel):
         model_value = integer_model_value(model, self.name)
         if model_value is None:
             control.value = ""
@@ -335,8 +358,8 @@ class IntegerModelField(ModelField):
 
 
 @js
-class FloatModelField(ModelField):
-    def create(self, model: BaseModel) -> Element:
+class FloatModelField(ModelField[HTMLInputElement]):
+    def create_control(self, model: BaseModel) -> HTMLInputElement:
         control = input(
             tw(
                 "h-9 rounded-md border border-slate-300 bg-white px-3 text-sm "
@@ -353,16 +376,15 @@ class FloatModelField(ModelField):
         if self.required:
             control.setAttribute("required", "")
         self.update(control, model)
-        return self.wrap(control)
+        return control
 
-    def read(self, element: Element) -> object:
-        value = input_control(element).value
+    def read(self, control: HTMLInputElement) -> object:
+        value = control.value
         if self.nullable and value == "":
             return None
         return float(value)
 
-    def update(self, element: Element, model: BaseModel):
-        control = input_control(element)
+    def update(self, control: HTMLInputElement, model: BaseModel):
         model_value = float_model_value(model, self.name)
         if model_value is None:
             control.value = ""
@@ -374,8 +396,8 @@ class FloatModelField(ModelField):
 
 
 @js
-class DateModelField(ModelField):
-    def create(self, model: BaseModel) -> Element:
+class DateModelField(ModelField[HTMLInputElement]):
+    def create_control(self, model: BaseModel) -> HTMLInputElement:
         control = input(
             tw(
                 "h-9 rounded-md border border-slate-300 bg-white px-3 text-sm "
@@ -391,16 +413,15 @@ class DateModelField(ModelField):
         if self.required:
             control.setAttribute("required", "")
         self.update(control, model)
-        return self.wrap(control)
+        return control
 
-    def read(self, element: Element) -> object:
-        value = input_control(element).value
+    def read(self, control: HTMLInputElement) -> object:
+        value = control.value
         if self.nullable and value == "":
             return None
         return parse_date_value(value)
 
-    def update(self, element: Element, model: BaseModel):
-        control = input_control(element)
+    def update(self, control: HTMLInputElement, model: BaseModel):
         model_value = date_model_value(model, self.name)
         if model_value is None:
             control.value = ""
@@ -454,6 +475,8 @@ def _member_javascript(member) -> str:
 
 
 def _javascript_literal(value: object) -> str:
+    if isinstance(value, types.FunctionType):
+        return value.__name__
     if value is True:
         return "true"
     if value is False:
@@ -549,7 +572,10 @@ class ModelFormMetaclass(type):
             namespace["__pyjs_fields_by_name__"] = declared_by_name
         cls = super().__new__(mcls, name, bases, namespace, **kwargs)
         if model_type is not None:
-            @js.references(model_type, *(type(field) for field in fields))
+            factories = [value for field in fields for value in field.javascript_options().values()
+                         if isinstance(value, types.FunctionType)]
+
+            @js.references(model_type, *(type(field) for field in fields), *factories)
             def post_definition(included):
                 return _form_javascript(
                     name,
@@ -684,7 +710,7 @@ def _automatic_model_field(
 
 
 @js.inline("{form}.constructor.__pyjs_fields__")
-def model_form_fields(form: object) -> list[ModelField]:
+def model_form_fields(form: object) -> list[_FormField]:
     return type(form).__pyjs_fields__
 
 
@@ -702,12 +728,14 @@ def model_form_validate(
 
 
 @js.inline("{form}.constructor.__pyjs_fields_by_name__.get({name}) ?? null")
-def model_form_field(form: object, name: str) -> ModelField | None:
+def model_form_field(form: object, name: str) -> _FormField | None:
     return type(form).__pyjs_fields_by_name__.get(name)
 
 
 @js
 class ModelForm(ProxyElement, metaclass=ModelFormMetaclass):
+    element: HTMLFormElement
+
     @nojs
     @classmethod
     def __class_getitem__(cls, model_type: type):
@@ -715,8 +743,9 @@ class ModelForm(ProxyElement, metaclass=ModelFormMetaclass):
 
     def __init__(self, model: BaseModel | None = None):
         self._field_elements: dict[str, Element] = {}
+        self._controls: dict[str, HTMLElement] = {}
         self._error_elements: dict[str, Element] = {}
-        self._error_controls: list[HTMLInputElement] = []
+        self._error_controls: list[HTMLElement] = []
         self._error_descriptions: list[str] = []
         self.element = form(
             tw("grid gap-4"),
@@ -725,7 +754,10 @@ class ModelForm(ProxyElement, metaclass=ModelFormMetaclass):
         if model is None:
             return
         for field in model_form_fields(self):
-            field_element = field.create(model)
+            control = field.create_control(model)
+            control.setAttribute("data-model-control", "")
+            self._controls[field.name] = control
+            field_element = field.wrap(control)
             field_element.setAttribute("data-model-field", field.name)
             self._field_elements[field.name] = field_element
             self.element.append(field_element)
@@ -733,7 +765,7 @@ class ModelForm(ProxyElement, metaclass=ModelFormMetaclass):
     def set_model(self, model: BaseModel):
         for field in model_form_fields(self):
             if field.name in self._field_elements:
-                field.update(self._field_elements[field.name], model)
+                field.update(self._controls[field.name], model)
 
     def values(self) -> dict[str, object]:
         values: dict[str, object] = {}
@@ -753,9 +785,11 @@ class ModelForm(ProxyElement, metaclass=ModelFormMetaclass):
         )
 
     def get_value(self, name: str) -> object:
-        return self.get_field(name).read(self.get_field_element(name))
+        if name not in self._controls:
+            raise ValueError("Unknown model form field: " + name)
+        return self.get_field(name).read(self._controls[name])
 
-    def get_field(self, name: str) -> ModelField:
+    def get_field(self, name: str) -> _FormField:
         field = model_form_field(self, name)
         if field is None:
             raise ValueError("Unknown model form field: " + name)
@@ -767,13 +801,18 @@ class ModelForm(ProxyElement, metaclass=ModelFormMetaclass):
         return self._field_elements[name]
 
     def get_control(self, name: str) -> HTMLInputElement:
-        return input_control(self.get_field_element(name))
+        control = self._controls.get(name)
+        if control is None:
+            raise ValueError("Unknown model form field: " + name)
+        if not isinstance(control, HTMLInputElement):
+            raise ValueError("Model field does not contain an input control.")
+        return control
 
     def clear_errors(self):
         for error in self._error_elements.values():
             error.remove()
         for index in range(len(self._error_controls)):
-            control: HTMLInputElement = self._error_controls[index]
+            control = self._error_controls[index]
             control.removeAttribute("aria-invalid")
             described_by: str = self._error_descriptions[index]
             if described_by:
@@ -786,7 +825,7 @@ class ModelForm(ProxyElement, metaclass=ModelFormMetaclass):
 
     def set_errors(self, operation_error: OperationError, argument: str = ""):
         self.clear_errors()
-        first_control: HTMLInputElement | None = None
+        first_control: HTMLElement | None = None
         for issue in operation_error.issues:
             location_index = 0
             if (
@@ -821,7 +860,7 @@ class ModelForm(ProxyElement, metaclass=ModelFormMetaclass):
             else:
                 field_element.append(error)
             field = self.get_field(name)
-            control = field.error_control(field_element)
+            control = field.error_control(self._controls[name])
             if control is not None:
                 described_by = control.getAttribute("aria-describedby")
                 self._error_controls.append(control)
@@ -835,6 +874,7 @@ class ModelForm(ProxyElement, metaclass=ModelFormMetaclass):
     def _hydrate(self, element: Element):
         super()._hydrate(element)
         self._field_elements = {}
+        self._controls = {}
         self._error_elements = {}
         self._error_controls = []
         self._error_descriptions = []
@@ -845,6 +885,7 @@ class ModelForm(ProxyElement, metaclass=ModelFormMetaclass):
             if not isinstance(field_element, Element):
                 raise ValueError("Missing model form field: " + field.name)
             self._field_elements[field.name] = field_element
+            self._controls[field.name] = field_control(field_element)
         return self
 
 

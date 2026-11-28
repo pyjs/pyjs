@@ -305,10 +305,11 @@ def test_store_reviews_paginate_submit_and_moderate_in_the_browser():
                     '[data-testid="review-form"] [name="author_name"]',
                     "  ",
                 )
-                await shopper.fill(
-                    '[data-testid="review-form"] [name="rating"]',
-                    "5",
-                )
+                rating = '[data-testid="review-form"] input[name="rating"]'
+                await shopper.wait_for_selector(rating + '[value="5"]:checked')
+                await shopper.pointer_click(rating + '[value="2"]')
+                await shopper.press("ArrowRight")
+                await shopper.wait_for_selector(rating + '[value="3"]:checked:focus')
                 await shopper.fill(
                     '[data-testid="review-form"] [name="body"]',
                     "Exactly the field bag I wanted.",
@@ -320,6 +321,7 @@ def test_store_reviews_paginate_submit_and_moderate_in_the_browser():
                     '[data-model-error="author_name"]',
                     "Enter at least two non-space characters.",
                 )
+                await shopper.wait_for_selector(rating + '[value="3"]:checked')
 
                 await shopper.fill(
                     '[data-testid="review-form"] [name="author_name"]',
@@ -332,6 +334,7 @@ def test_store_reviews_paginate_submit_and_moderate_in_the_browser():
                     '[data-testid="review-notice"]',
                     "awaiting approval",
                 )
+                await shopper.wait_for_selector(rating + '[value="5"]:checked')
 
                 moderator = await browser.new_page(url + "account/reviews/")
                 await moderator.wait_for(
@@ -361,6 +364,8 @@ def test_store_reviews_paginate_submit_and_moderate_in_the_browser():
                     "[data-product-details]"
                 )
                 await published.wait_for_text("[data-review-rows]", "Ada")
+                assert any("Ada" in row and "3 / 5" in row for row in
+                           await published.texts("[data-review-rows] > div"))
 
                 assert shopper.exceptions == []
                 assert moderator.exceptions == []

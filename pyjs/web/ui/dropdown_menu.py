@@ -1,12 +1,13 @@
 from typing import cast
 
 from pyjs import js
+from pyjs.ui.floating import FloatingPosition
 from pyjs.web.dom import Element, document
 from pyjs.web.domx import ProxyElement, button, ref, span, tag, tw
 from pyjs.web.events import Event, KeyboardEvent
 from pyjs.web.html import HTMLElement
 from pyjs.web.ui import Widget
-from pyjs.web.ui.floating import FloatingPanel, FloatingPosition
+from pyjs.web.ui.floating import FloatingPanel, event_within
 
 
 @js.inline("{element}")
@@ -207,12 +208,15 @@ class DropdownMenuSub(Widget):
             for sub in owner._submenus():
                 if sub is not self and sub.is_sub_open() and sub._containing_panel() is panel:
                     sub.close_sub()
-        self.panel.open(self.trigger.element, side="right", align="start", on_dismiss=self.close_sub)
+        self.panel.open(self.trigger.element, side="right", align="start",
+                        on_close=self.close_sub)
         self.setAttribute("data-state", "open")
 
     def close_sub(self) -> None:
-        self.panel.close()
+        if not self.is_sub_open():
+            return
         self.setAttribute("data-state", "closed")
+        self.panel.close()
 
     def is_sub_open(self) -> bool:
         return self.getAttribute("data-state") == "open"
@@ -260,24 +264,6 @@ class DropdownMenuSub(Widget):
 
 
 @js
-class DropdownMenuClickListener:
-    def __init__(self, menu: DropdownMenu):
-        self.menu = menu
-
-    def handleEvent(self, event: Event):
-        self.menu.handle_document_click(event)
-
-
-@js
-class DropdownMenuKeyListener:
-    def __init__(self, menu: DropdownMenu):
-        self.menu = menu
-
-    def handleEvent(self, event: KeyboardEvent):
-        self.menu.handle_keydown(event)
-
-
-@js
 class DropdownMenu(Widget):
     def __init__(
         self,
@@ -311,8 +297,6 @@ class DropdownMenu(Widget):
         self.is_open = False
         self.selected_value = self.get_data("value") or ""
         self.focused_index = -1
-        self.click_listener = DropdownMenuClickListener(self)
-        self.key_listener = DropdownMenuKeyListener(self)
         open_event = (
             "contextmenu"
             if self.trigger.getAttribute("data-slot") == "context-menu-trigger"
@@ -321,6 +305,12 @@ class DropdownMenu(Widget):
         self.trigger.element.addEventListener(open_event, self.toggle)
         self.trigger.on_keydown(self.handle_trigger_keydown)
         self.content.addEventListener("click", self.item_clicked)
+
+    def handleEvent(self, event: Event):
+        if event.type == "keydown":
+            self.handle_keydown(cast(KeyboardEvent, event))
+        else:
+            self.handle_document_click(event)
 
     def _is_menu_item(self, item: Element) -> bool:
         role = item.getAttribute("role") or ""
@@ -423,31 +413,22 @@ class DropdownMenu(Widget):
             self.select(value)
 
     def open(self) -> FloatingPosition:
-        side = self.get_data("side") or "bottom"
-        align = self.get_data("align") or "start"
-        side_offset = int(self.get_data("side-offset") or "4")
-        align_offset = int(self.get_data("align-offset") or "0")
-        position = self.content.open(
-            self.trigger.element,
-            side=side,
-            align=align,
-            side_offset=side_offset,
-            align_offset=align_offset,
-            on_dismiss=self.close,
-        )
+        position = self.content.open_from(self, self.trigger.element, on_close=self.close)
         self.is_open = True
         self.trigger.set_expanded(True)
-        document.addEventListener("click", self.click_listener)
-        document.addEventListener("keydown", self.key_listener)
+        document.addEventListener("click", self)
+        document.addEventListener("keydown", self)
         return position
 
     def close(self):
-        document.removeEventListener("click", self.click_listener)
-        document.removeEventListener("keydown", self.key_listener)
+        if not self.is_open:
+            return
+        document.removeEventListener("click", self)
+        document.removeEventListener("keydown", self)
         for sub in self._submenus():
             sub.close_sub()
-        self.content.close()
         self.is_open = False
+        self.content.close()
         self.focused_index = -1
         self.trigger.set_expanded(False)
 
@@ -460,15 +441,15 @@ class DropdownMenu(Widget):
     def handle_document_click(self, event: Event):
         if not self.is_open:
             return
-        target = cast(Element, event.target)
-        if self.contains(target) or self.content.contains(target):
+        if event_within(event, self, self.content):
             return
-        for sub in self._submenus():
-            if sub.contains(target) or sub.panel.contains(target):
-                return
         self.close()
 
     def handle_keydown(self, event: KeyboardEvent):
+        submenu = self._open_submenu()
+        panel = self.content if submenu is None else submenu.panel
+        if not panel.accepts_key(event):
+            return
         if event.key == "Escape" and self.is_open:
             event.preventDefault()
             if self._close_open_submenu():

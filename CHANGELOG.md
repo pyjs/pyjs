@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Select, Combobox and MultiCombobox accept labelled `ChoiceItem` options.
+  Pass `name` to submit selected keys with a native form. Required fields,
+  fieldset disabling, reset and browser history restoration work across all
+  three controls. Use `replace_items` to refresh the available choices.
+- ModelForm supports typed custom controls. `ComboboxField` binds a
+  searchable picker to a string field.
+
+- Android browser tests restart Chrome within their dedicated, leased AVD
+  while retaining its profile. Keyboard waits can include settled page
+  geometry, and failure artifacts retain filtered native keyboard logs.
+
+- Command and Combobox share reusable `ListNavigation` and attribute filtering.
+  Navigation state lives at `.navigation` instead of `.items` and `.selected`;
+  highlighting stays separate from the Combobox's selected values.
+- Floating panels share portable `place_floating` geometry, flip and constrain
+  to the visible viewport, follow scrolling and resizing, and stay interactive
+  inside native modal dialogs. Open-time observers and listeners are released
+  on removal or closing the dialog. `place_floating` replaces
+  `calculate_floating_position`; reusable geometry lives in `pyjs.ui.floating`.
+
 - JVM and Android model JSON validators reuse fixed schema pattern tables
   across records instead of decoding them on every validation.
 

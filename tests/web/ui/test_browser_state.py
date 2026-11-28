@@ -32,6 +32,78 @@ class BrowserReactiveCounter(CustomElement):
 
 
 @js
+class BrowserInheritedCounter(BrowserReactiveCounter):
+    def render_count(self):
+        super().render_count()
+        self.output.textContent = "Count: " + str(self.count)
+
+
+@js
+class BrowserExtendedCounter(BrowserInheritedCounter):
+    step = state(3)
+
+    @effect(BrowserReactiveCounter.count, step)
+    def render_total(self):
+        self.setAttribute("total", str(self.count * self.step))
+        runs = self.getAttribute("total-runs") or "0"
+        self.setAttribute("total-runs", str(int(runs) + 1))
+
+
+@js
+class BrowserDefaultCounter(BrowserInheritedCounter):
+    count = state(5)
+
+
+@js
+class BrowserExtendedLeaf(BrowserExtendedCounter):
+    pass
+
+
+@js
+class Widget(CustomElement):
+    count = state(7)
+
+
+@js
+class BrowserConcreteCounter(Widget):
+    pass
+
+
+@js
+def test_inherited_state_preserves_overrides_new_dependencies_and_defaults():
+    inherited = BrowserInheritedCounter()
+    extended = BrowserExtendedLeaf()
+    changed = BrowserDefaultCounter()
+    concrete = BrowserConcreteCounter()
+    mount(inherited, extended, changed, concrete)
+    assert concrete.count == 7
+    concrete.count = 8
+    assert concrete.getAttribute("count") == "8"
+    assert inherited.output.textContent == "Count: 2"
+    assert changed.output.textContent == "Count: 5"
+    assert extended.getAttribute("total") == "6"
+    assert extended.getAttribute("effect-runs") == "1"
+    assert extended.getAttribute("total-runs") == "1"
+
+    inherited.increment_button.click()
+    assert inherited.output.textContent == "Count: 3"
+    assert inherited.getAttribute("effect-runs") == "2"
+    extended.count = 4
+    assert extended.output.textContent == "Count: 4"
+    assert extended.getAttribute("total") == "12"
+    assert extended.getAttribute("effect-runs") == "2"
+    assert extended.getAttribute("total-runs") == "2"
+    extended.step = 2
+    assert extended.getAttribute("total") == "8"
+    assert extended.getAttribute("effect-runs") == "2"
+    assert extended.getAttribute("total-runs") == "3"
+    changed.removeAttribute("count")
+    assert changed.count == 5
+    assert changed.output.textContent == "Count: 5"
+    assert changed.getAttribute("effect-runs") == "2"
+
+
+@js
 def test_reactive_state_updates_imperative_dom_effects():
     counter = BrowserReactiveCounter()
     mount(counter)

@@ -51,8 +51,9 @@ from pyjs.web.ui.card import (
 from pyjs.web.ui.carousel import Carousel, CarouselItem
 from pyjs.web.ui.chart import BarChart, LineChart
 from pyjs.web.ui.checkbox import Checkbox, CheckboxTarget
+from pyjs.web.ui.choice import ChoiceItem
 from pyjs.web.ui.collapsible import Collapsible, CollapsibleContent, CollapsibleTrigger
-from pyjs.web.ui.combobox import Combobox, ComboboxItem
+from pyjs.web.ui.combobox import Combobox
 from pyjs.web.ui.command import Command, CommandItem
 from pyjs.web.ui.context_menu import (
     ContextMenu,
@@ -149,7 +150,7 @@ from pyjs.web.ui.questionnaire import (
 from pyjs.web.ui.radio_group import RadioGroup, RadioGroupItem
 from pyjs.web.ui.resizable import ResizableHandle, ResizablePanel, ResizablePanelGroup
 from pyjs.web.ui.scroll_area import ScrollArea
-from pyjs.web.ui.select import Select, SelectContent, SelectItem, SelectTrigger
+from pyjs.web.ui.select import Select
 from pyjs.web.ui.separator import Separator
 from pyjs.web.ui.sheet import (
     Sheet,
@@ -575,10 +576,10 @@ def remaining_component_showcases():
             "Combobox",
             "Filters and selects from a searchable collection.",
             Combobox(
-                ComboboxItem("Python", "Python"),
-                ComboboxItem("JavaScript", "JavaScript"),
-                ComboboxItem("Rust", "Rust"),
-                placeholder="Choose a language...",
+                ChoiceItem("Python", "Python"),
+                ChoiceItem("JavaScript", "JavaScript"),
+                ChoiceItem("Rust", "Rust"),
+                label="Language", placeholder="Choose a language...",
             ),
         ),
         component_showcase(
@@ -789,8 +790,8 @@ def remaining_component_showcases():
             "Select",
             "Chooses one value from a styled floating listbox.",
             Select(
-                SelectTrigger("Choose a fruit"),
-                SelectContent(SelectItem("apple", "Apple"), SelectItem("pear", "Pear")),
+                ChoiceItem("apple", "Apple"), ChoiceItem("pear", "Pear"),
+                label="Fruit", placeholder="Choose a fruit",
             ),
         ),
         component_showcase(

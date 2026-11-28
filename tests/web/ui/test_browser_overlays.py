@@ -8,7 +8,8 @@ from pyjs.web.dom import document, window
 from pyjs.web.domx import button, div, tw
 from pyjs.web.events import Event, MouseEvent
 from pyjs.web.html import HTMLElement
-from pyjs.web.ui.combobox import Combobox, ComboboxItem
+from pyjs.web.ui.choice import ChoiceItem
+from pyjs.web.ui.combobox import Combobox
 from pyjs.web.ui.dialog import DialogPanel
 from pyjs.web.ui.floating import FloatingPanel
 from pyjs.web.ui.hover_card import HoverCard, HoverCardContent, HoverCardTrigger
@@ -57,7 +58,7 @@ def test_floating_styles_do_not_change_consumer_content_or_child_selectors():
 def test_floating_panels_preserve_css_defaults_and_allow_consumer_styles():
     anchor = button("Open")
     plain = FloatingPanel("Plain content")
-    choices = Combobox(ComboboxItem("small", "Small"))
+    choices = Combobox(ChoiceItem("small", "Small"), label="Size")
     themed = FloatingPanel(tw("bg-red-500 text-white overflow-auto w-40 h-20"), "Themed")
     host = div(anchor, plain, choices, themed)
     mount(host)
@@ -90,7 +91,7 @@ def test_floating_panels_preserve_css_defaults_and_allow_consumer_styles():
 
 @js
 async def test_modal_popover_and_combobox_reset_after_native_close():
-    choices = Combobox(ComboboxItem("small", "Small"), ComboboxItem("large", "Large"))
+    choices = Combobox(ChoiceItem("small", "Small"), ChoiceItem("large", "Large"), label="Size")
     popover = Popover(PopoverTrigger("Preferences"), PopoverContent(choices))
     panel = DialogPanel("Edit preferences", popover)
     mount(panel)

@@ -85,3 +85,16 @@ def test_radio_group_explicit_value_overrides_item_defaults_and_generates_a_shar
     assert not compact.is_checked()
     assert comfortable.control.getAttribute("name") != ""
     assert comfortable.control.getAttribute("name") == compact.control.getAttribute("name")
+
+
+@pytest.mark.pyjs_python
+def test_radio_group_serializes_just_its_effective_default():
+    first = RadioGroupItem("first", checked=True)
+    last = RadioGroupItem("last", checked=True)
+    group = RadioGroup(first, last)
+
+    assert group.checked_item() is last
+    assert not first.control.hasAttribute("checked")
+    group.select("first")
+    assert first.control.hasAttribute("checked")
+    assert not last.control.hasAttribute("checked")

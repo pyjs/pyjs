@@ -4,9 +4,10 @@ import pytest
 
 from pyjs import js
 from pyjs.web.dom import document
-from pyjs.web.domx import tw
+from pyjs.web.domx import form, tw
 from pyjs.web.events import Event
 from pyjs.web.html import HTMLElement
+from pyjs.web.network import FormData
 from pyjs.web.ui.alert_dialog import (
     AlertDialog,
     AlertDialogAction,
@@ -136,7 +137,8 @@ def test_radio_group_keeps_selection_on_native_dom_controls():
     comfortable = RadioGroupItem("comfortable", "Comfortable")
     compact = RadioGroupItem("compact", "Compact", checked=True)
     group = RadioGroup(comfortable, compact, name="density", orientation="horizontal")
-    mount(group)
+    editor = form(group)
+    mount(editor)
 
     assert group.current_value() == "compact"
     assert compact.is_checked()
@@ -148,9 +150,17 @@ def test_radio_group_keeps_selection_on_native_dom_controls():
     assert comfortable.is_checked()
     assert not compact.is_checked()
 
-    group.select("compact", focus=True)
+    editor.reset()
+    assert FormData(editor).get("density") == "compact"
     assert group.current_value() == "compact"
-    assert document.activeElement is compact.control
+    comfortable.control.checked = True
+    assert group.current_value() == "comfortable"
+
+    group.select("comfortable", focus=True)
+    assert document.activeElement is comfortable.control
+    editor.reset()
+    assert group.current_value() == "compact"
+    assert FormData(editor).get("density") == "compact"
 
     compact.control.click()
     assert group.current_value() == "compact"

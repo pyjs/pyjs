@@ -202,6 +202,7 @@ class DialogContent(Widget):
             )
         )
         self.dialog_element.addEventListener("cancel", self.cancel)
+        self.dialog_element.addEventListener("close", self.stop_observing_viewport)
         self.dialog_element.addEventListener("click", self.dialog_clicked)
         self.add(
             tw("contents"), {"data-slot": component + "-portal"}, self.dialog_element
@@ -210,11 +211,32 @@ class DialogContent(Widget):
     def show_modal(self):
         self.dialog_element.setAttribute("data-state", "open")
         self.dialog_element.showModal()
+        window.addEventListener("resize", self)
+        if window.visualViewport is not None:
+            window.visualViewport.addEventListener("resize", self)
+
+    def handleEvent(self, event: Event):
+        # Opening the IME can shrink an already-focused dialog without the
+        # browser scrolling its focused field again. Keep that field reachable.
+        focused = document.activeElement
+        if focused is not None and self.dialog_element.contains(focused):
+            focused.scrollIntoView(block="nearest", inline="nearest")
+
+    def stop_observing_viewport(self, event: Event | None = None):
+        if event is not None and self.dialog_element.open:
+            return
+        window.removeEventListener("resize", self)
+        if window.visualViewport is not None:
+            window.visualViewport.removeEventListener("resize", self)
 
     def close(self):
+        self.stop_observing_viewport()
         if self.dialog_element.open:
             self.dialog_element.close()
         self.dialog_element.setAttribute("data-state", "closed")
+
+    def disconnected(self):
+        self.close()
 
     def request_close(self, event: Event):
         self.dispatchEvent(DialogCloseRequest())
@@ -294,6 +316,20 @@ body:has([data-dialog-panel][data-page-gutter]:modal) {
 
 
 @js
+class ResponsiveDialogContent(DialogContent):
+    """A centered dialog from 640px wide, otherwise a bottom sheet.
+
+    The same mounted content, modal behavior and focus ownership survive resize.
+    """
+
+    def __init__(self, label: str, *children):
+        super().__init__(label, *children, placement="bottom", scrollable=True)
+        self.dialog_element.classList.add(*tw(
+            "rounded-t-xl sm:inset-auto sm:left-1/2 sm:top-1/2 sm:max-w-lg "
+            "sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-lg")["class"].split())
+
+
+@js
 class Dialog(Widget):
     def __init__(
         self,
@@ -347,6 +383,8 @@ class Dialog(Widget):
         self.close()
 
     def native_closed(self, event: Event):
+        if self.content.dialog_element.open:
+            return
         self.content.dialog_element.setAttribute("data-state", "closed")
         self.finish_close()
 
