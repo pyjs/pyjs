@@ -345,6 +345,51 @@ class BrowserPage:
             user_gesture=True,
         )
 
+    async def pointer_position(self, selector: str) -> dict[str, float]:
+        """Scroll into view and locate an uncovered point for real mouse/touch input."""
+        source = json.dumps(selector)
+        await self.evaluate(f"document.querySelector({source}).scrollIntoView({{block:'center'}})")
+        await self.wait_for_frames()
+        return await self.evaluate(f"""(() => {{
+            const element = document.querySelector({source});
+            const bounds = element.getBoundingClientRect();
+            const viewport = visualViewport;
+            let left = Math.max(bounds.left, viewport.offsetLeft);
+            let right = Math.min(bounds.right, viewport.offsetLeft + viewport.width);
+            let top = Math.max(bounds.top, viewport.offsetTop);
+            let bottom = Math.min(bounds.bottom, viewport.offsetTop + viewport.height);
+            // Top-layer elements escape their ancestors' overflow clipping.
+            for (let node = element; node.parentElement; node = node.parentElement) {{
+                if (node.matches(':popover-open, :modal')) break;
+                const parent = node.parentElement;
+                const rect = parent.getBoundingClientRect();
+                const style = getComputedStyle(parent);
+                if (style.overflowX !== 'visible') {{
+                    left = Math.max(left, rect.left + parent.clientLeft);
+                    right = Math.min(right, rect.left + parent.clientLeft + parent.clientWidth);
+                }}
+                if (style.overflowY !== 'visible') {{
+                    top = Math.max(top, rect.top + parent.clientTop);
+                    bottom = Math.min(bottom, rect.top + parent.clientTop + parent.clientHeight);
+                }}
+            }}
+            if (right <= left || bottom <= top)
+                throw new Error('Pointer target is clipped: ' + {source});
+            const x = (left + right) / 2, y = (top + bottom) / 2;
+            const hit = document.elementFromPoint(x, y);
+            if (!hit || !element.contains(hit))
+                throw new Error('Pointer target is covered: ' + {source});
+            return {{x, y}};
+        }})()""")
+
+    async def pointer_click(self, selector: str) -> None:
+        """Send a mouse click to a visible, uncovered part of the element."""
+        point = await self.pointer_position(selector)
+        for kind in ("mousePressed", "mouseReleased"):
+            await self.session.send("Input.dispatchMouseEvent", {
+                "type": kind, **point, "button": "left", "clickCount": 1,
+            })
+
     async def drag(
         self,
         source: str,
@@ -438,6 +483,41 @@ class BrowserPage:
         if not bounds or bounds["width"] <= 0 or bounds["height"] <= 0:
             raise RuntimeError(f"Selector {selector!r} has no visible geometry")
         return bounds
+
+    async def press(self, key: str, *, ctrl: bool = False, shift: bool = False,
+                    alt: bool = False, meta: bool = False) -> None:
+        """Press and release a key at the current focus, with optional modifiers."""
+        special = {"Escape": 27, "Enter": 13, "Tab": 9, "Backspace": 8,
+                   "Delete": 46, "ArrowLeft": 37, "ArrowUp": 38,
+                   "ArrowRight": 39, "ArrowDown": 40, "Home": 36, "End": 35,
+                   "PageUp": 33, "PageDown": 34, "Space": 32}
+        text = ""
+        if key in special:
+            code, virtual = key, special[key]
+            if key == "Space":
+                key = text = " "
+            elif key == "Enter":
+                text = "\r"
+        elif len(key) == 1 and key.isascii() and key.isalpha():
+            code, virtual = "Key" + key.upper(), ord(key.upper())
+            shift = shift or key.isupper()
+            text = key = key.upper() if shift else key.lower()
+        elif len(key) == 1 and key in "0123456789" and not shift:
+            code, virtual, text = "Digit" + key, ord(key), key
+        else:
+            raise ValueError(f"Unsupported browser key: {key!r}")
+        modifiers = int(alt) | (int(ctrl) << 1) | (int(meta) << 2) | (int(shift) << 3)
+        event = {"key": key, "code": code, "windowsVirtualKeyCode": virtual,
+                 "modifiers": modifiers}
+        if text and not (ctrl or meta or alt):
+            await self.session.send("Input.dispatchKeyEvent", {**event, "type": "keyDown", "text": text})
+        else:
+            await self.session.send("Input.dispatchKeyEvent", {**event, "type": "rawKeyDown"})
+        await self.session.send("Input.dispatchKeyEvent", {**event, "type": "keyUp"})
+
+    async def insert_text(self, text: str) -> None:
+        """Insert text at the browser's current selection."""
+        await self.session.send("Input.insertText", {"text": text})
 
     async def fill(self, selector: str, value: str) -> None:
         selector_source = json.dumps(selector)

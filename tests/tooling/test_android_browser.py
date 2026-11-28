@@ -47,6 +47,9 @@ def sdk_at(tmp_path, *, running=True):
                 settings[(namespace, key)] = values[0] if action == 'put' else 'null'
         elif args[:3] == ['shell', 'pm', 'path']:
             value = 'package:/system/chrome.apk'
+        elif args == ['shell', 'dumpsys', 'window']:
+            value = ('mCurrentFocus=Window{123 u0 com.android.chrome/Main}\n'
+                     '  Window #1 Window{123 u0 com.android.chrome/Main}:\n    isVisible=true\n')
         elif args[0] in ('forward', 'reverse'):
             ports = forwards if args[0] == 'forward' else reverse
             if args[1] == '--remove':
@@ -81,6 +84,12 @@ def test_session_releases_only_owned_resources_even_after_body_failure(tmp_path,
     asyncio.run(scenario())
     assert settings == original
     assert not forwards and not reverse
+    commands = [call.args[0][3:] for call in sdk.runner.run.call_args_list]
+    stop = ['shell', 'am', 'force-stop', 'com.android.chrome']
+    assert commands.count(stop) == 1
+    assert commands.index(stop) < next(index for index, command in enumerate(commands)
+                                      if command[:3] == ['shell', 'am', 'start'])
+    assert not any(command[:3] == ['shell', 'pm', 'clear'] for command in commands)
     if running:
         sdk.start_emulator.assert_not_called()
     else:
@@ -163,7 +172,7 @@ def test_partial_artifacts_preserve_failure_and_browser_diagnostics(tmp_path, mo
     assert caught.value is failure
     manifest = json.loads((tmp_path / 'case.manifest.json').read_text())
     assert 'screenshot disconnected' in manifest['metadata']['capture_errors']['screen']
-    assert {'page-0', 'ui_tree', 'window', 'input_method', 'logcat'} == {
+    assert {'page-0', 'ui_tree', 'window', 'input_method', 'logcat', 'ime-logcat'} == {
         artifact['name'] for artifact in manifest['artifacts']}
     page_state = json.loads((tmp_path / 'case.page-0.json').read_text())
     assert page_state['exceptions'] == ['broken renderer']
@@ -175,19 +184,40 @@ def test_failed_page_initialization_closes_created_target(tmp_path, monkeypatch,
     sdk, _, _, _ = sdk_at(tmp_path)
     browser = AndroidBrowser('web-tests', sdk=sdk)
     browser.debug_port = 12345
-    monkeypatch.setattr(module, 'request_json', lambda *args: {'id': 'owned', 'webSocketDebuggerUrl': 'ws://test'})
+    command = AsyncMock(side_effect=[{'targetId': 'owned'}, {'success': True}])
+    monkeypatch.setattr(browser, '_target_command', command)
     session = SimpleNamespace(close=AsyncMock(side_effect=close_failure('failed close')), listen=Mock())
     monkeypatch.setattr(module.CDPSession, 'open', AsyncMock(return_value=session))
     monkeypatch.setattr(module.BrowserPage, 'initialize', AsyncMock(side_effect=ValueError('bad page')))
-    close = Mock()
-    monkeypatch.setattr(module, 'request', close)
     with pytest.raises(ValueError, match='bad page'):
         asyncio.run(browser.new_page())
-    close.assert_called_once_with('http://127.0.0.1:12345/json/close/owned')
+    command.assert_any_await('Target.closeTarget', targetId='owned')
     session.close.assert_awaited_once()
     assert not browser.targets
     asyncio.run(browser.close())
     assert not browser.pages
+
+
+def test_target_commands_share_owned_browser_connection(tmp_path, monkeypatch):
+    sdk, _, _, _ = sdk_at(tmp_path)
+    browser = AndroidBrowser('web-tests', sdk=sdk)
+    browser.metadata['browser'] = {'webSocketDebuggerUrl': 'ws://browser'}
+    session = SimpleNamespace(send=AsyncMock(return_value={'targetInfos': []}), close=AsyncMock())
+    opening = AsyncMock(return_value=session)
+    monkeypatch.setattr(module.CDPSession, 'open', opening)
+
+    async def scenario():
+        assert await browser._target_command('Target.getTargets') == {'targetInfos': []}
+        session.send.side_effect = ValueError('protocol failure')
+        with pytest.raises(ValueError, match='protocol failure'):
+            await browser._target_command('Target.getTargets')
+        await browser.close()
+        await browser.close()
+
+    asyncio.run(scenario())
+    opening.assert_awaited_once_with('ws://browser')
+    session.close.assert_awaited_once()
+    assert browser.browser_session is None
 
 
 @pytest.mark.parametrize('state,expected', [
@@ -364,6 +394,43 @@ def test_touch_dispatch_uses_panned_visual_viewport_coordinates(tmp_path):
     asyncio.run(scenario())
 
 
+def test_keyboard_wait_includes_delayed_page_resize(tmp_path, monkeypatch):
+    browser = AndroidBrowser('web-tests', sdk=sdk_at(tmp_path)[0])
+    monkeypatch.setattr(browser, 'keyboard_visible', AsyncMock(return_value=True))
+    geometry, observed = [640, 168], []
+
+    def read(_):
+        observed.append(geometry.copy())
+        return geometry.copy()
+
+    async def scenario():
+        asyncio.get_running_loop().call_later(.15, geometry.__setitem__, 1, 41)
+        await browser.wait_for_keyboard(page=SimpleNamespace(evaluate=AsyncMock(side_effect=read)))
+
+    asyncio.run(scenario())
+    assert observed[0] == [640, 168]
+    assert observed[-3:] == [[640, 41]] * 3
+
+
+def test_chrome_ready_requires_native_window_and_no_visible_splash(tmp_path, monkeypatch):
+    sdk, _, _, _ = sdk_at(tmp_path)
+    browser = AndroidBrowser('web-tests', sdk=sdk)
+    main = ('mCurrentFocus=Window{123 u0 com.android.chrome/Main}\n'
+            '  Window #0 Window{123 u0 com.android.chrome/Main}:\n    isVisible=true\n')
+    splash = '  Window #1 Window{456 u0 Splash Screen com.android.chrome}:\n    isVisible=true\n'
+    monkeypatch.setattr(browser, 'adb', AsyncMock(side_effect=[
+        'Window state not ready', main + splash,
+        main.replace('mCurrentFocus=Window{123 u0 com.android.chrome/Main}',
+                     'mCurrentFocus=Window{456 u0 Application Not Responding}'),
+        main + splash.replace('true', 'false')]))
+    asyncio.run(browser.wait_for_window(timeout=1))
+    assert browser.adb.await_count == 4
+    browser.adb.side_effect = None
+    browser.adb.return_value = main + splash
+    with pytest.raises(TimeoutError, match='DevTools readiness'):
+        asyncio.run(browser.wait_for_window(timeout=.01))
+
+
 def test_real_android_browser_keyboard_and_owned_emulator_cleanup(tmp_path, pyjs_android_browser_avd):
     name = pyjs_android_browser_avd
 
@@ -376,7 +443,7 @@ def test_real_android_browser_keyboard_and_owned_emulator_cleanup(tmp_path, pyjs
             await browser.dismiss_keyboard(page)
             height = await page.evaluate('visualViewport.height')
             await browser.tap(page, 'textarea')
-            await browser.wait_for_keyboard()
+            await browser.wait_for_keyboard(page=page)
             await page.wait_for(f'visualViewport.height < {height - 100}', 'IME layout resize')
             await page.session.send('Input.insertText', {'text': 'Draft survives keyboard dismissal'})
             await browser.dismiss_keyboard(page)
@@ -410,21 +477,19 @@ def test_cancel_during_resource_allocation(tmp_path, monkeypatch, resource, canc
 
     sdk.runner.run.side_effect = command
 
-    def request_json(url, *args):
-        if '/json/new?' in url:
+    async def target_command(self, method, **params):
+        if method == 'Target.createTarget':
             targets.add('owned-target')
             if resource == 'target':
                 started.set()
-                assert release.wait(5), 'probe release timeout'
-            return {'id': 'owned-target', 'webSocketDebuggerUrl': 'ws://test'}
-        return {'Browser': 'test'}
-
-    def request(url):
-        targets.remove(url.rsplit('/', 1)[-1])
+                assert await asyncio.to_thread(release.wait, 5), 'probe release timeout'
+            return {'targetId': 'owned-target'}
+        targets.remove(params['targetId'])
+        return {'success': True}
 
     session = SimpleNamespace(close=AsyncMock(), listen=Mock())
-    monkeypatch.setattr(module, 'request_json', request_json)
-    monkeypatch.setattr(module, 'request', request)
+    monkeypatch.setattr(module, 'request_json', lambda url: {'Browser': 'test'})
+    monkeypatch.setattr(AndroidBrowser, '_target_command', target_command)
     monkeypatch.setattr(module.CDPSession, 'open', AsyncMock(return_value=session))
     monkeypatch.setattr(module.BrowserPage, 'initialize', AsyncMock())
     monkeypatch.setattr(module.BrowserPage, 'bring_to_front', AsyncMock())
@@ -476,10 +541,8 @@ def test_cancelled_initialization_with_late_cdp_response(tmp_path, monkeypatch):
     sdk, _, _, _ = sdk_at(tmp_path)
     browser = AndroidBrowser('web-tests', sdk=sdk)
     browser.debug_port = 12345
-    monkeypatch.setattr(module, 'request_json', lambda *args: {
-        'id': 'owned', 'webSocketDebuggerUrl': 'ws://test'})
-    close_target = Mock()
-    monkeypatch.setattr(module, 'request', close_target)
+    command = AsyncMock(side_effect=[{'targetId': 'owned'}, {'success': True}])
+    monkeypatch.setattr(browser, '_target_command', command)
 
     async def scenario():
         sent = asyncio.Event()
@@ -514,7 +577,7 @@ def test_cancelled_initialization_with_late_cdp_response(tmp_path, monkeypatch):
             assert isinstance(caught, asyncio.CancelledError)
         else:
             pytest.fail('cancel was lost')
-        close_target.assert_called_once()
+        command.assert_any_await('Target.closeTarget', targetId='owned')
 
     asyncio.run(scenario())
 
@@ -659,14 +722,15 @@ def test_cancellation_during_failed_page_cleanup_is_propagated(tmp_path, monkeyp
     original = settings.copy()
     targets = set()
 
-    def request_json(url, *args):
-        if '/json/new?' in url:
+    async def target_command(self, method, **params):
+        if method == 'Target.createTarget':
             targets.add('owned')
-            return {'id': 'owned', 'webSocketDebuggerUrl': 'ws://test'}
-        return {'Browser': 'test'}
+            return {'targetId': 'owned'}
+        targets.remove(params['targetId'])
+        return {'success': True}
 
-    monkeypatch.setattr(module, 'request_json', request_json)
-    monkeypatch.setattr(module, 'request', lambda url: targets.remove(url.rsplit('/', 1)[-1]))
+    monkeypatch.setattr(module, 'request_json', lambda url: {'Browser': 'test'})
+    monkeypatch.setattr(AndroidBrowser, '_target_command', target_command)
     monkeypatch.setattr(module.BrowserPage, 'initialize', AsyncMock(side_effect=ValueError('bad page')))
 
     async def scenario():
