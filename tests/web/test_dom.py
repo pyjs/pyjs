@@ -11,6 +11,27 @@ from pyjs.web.html import HTMLSelectElement
 
 
 @js
+def toggle_attribute_contract():
+    element = div()
+    assert element.toggleAttribute("disabled")
+    assert element.getAttribute("disabled") == ""
+    assert element.toggleAttribute("disabled", True)
+    assert not element.toggleAttribute("disabled")
+    assert not element.hasAttribute("disabled")
+    assert not element.toggleAttribute("disabled", False)
+
+
+def test_toggle_attribute_server_reflection():
+    toggle_attribute_contract()
+
+
+@pytest.mark.pyjs_web
+@js
+def test_toggle_attribute_browser_reflection():
+    toggle_attribute_contract()
+
+
+@js
 def hidden_attribute_contract():
     element = div()
     assert element.hidden is False

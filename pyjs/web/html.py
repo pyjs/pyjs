@@ -592,7 +592,7 @@ class ElementInternals:
 
     def setValidity(
         self,
-        flags: ValidityStateFlags | None = None,
+        flags: ValidityStateFlags,
         message: str | None = None,
         anchor: HTMLElement | None = None,
     ) -> None: ...
@@ -669,7 +669,21 @@ class FormData:
 
     Browser support: Chrome 5, Safari 5"""
 
-    pass
+    def __init__(
+        self, form: HTMLFormElement | None = None, submitter: HTMLElement | None = None
+    ): ...
+
+    def append(self, name: str, value: str) -> None: ...
+
+    def delete(self, name: str) -> None: ...
+
+    def get(self, name: str) -> File | str | None: ...
+
+    def getAll(self, name: str) -> list[File | str]: ...
+
+    def has(self, name: str) -> bool: ...
+
+    def set(self, name: str, value: str) -> None: ...
 
 
 @js.native

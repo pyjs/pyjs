@@ -101,6 +101,23 @@ def test_list_field_extend_preserves_alias(base):
     ''')
 
 
+@pytest.mark.parametrize("annotation,value", [
+    ("str", repr("comma, and é")), ("int", "42"), ("bool", "True"),
+    ("list[str]", '["", "comma,", "é"]'), ("list[int]", "[0, 42]"),
+])
+def test_json_parse_typed_scalars_and_arrays(annotation, value):
+    assert_semantics(f'''
+        from pyjs.javascript import JSON
+
+        def main():
+            original = {value}
+            parsed: {annotation} = JSON.parse(JSON.stringify(original))
+            print(parsed == original)
+
+        main()
+    ''')
+
+
 @pytest.mark.parametrize("value", [
     '""', '"quotes \\\" and newline \\n"', "True", "False", "None",
     "0", "-42", "2.5", '["", "first", "second"]',

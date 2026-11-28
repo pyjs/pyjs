@@ -17,8 +17,8 @@ from pyjs.javascript import (
 )
 from pyjs.web.dom import Document
 from pyjs.web.events import AbortSignal, Event, EventTarget
-from pyjs.web.files import Blob, File
-from pyjs.web.html import HTMLElement, HTMLFormElement
+from pyjs.web.files import Blob
+from pyjs.web.html import FormData
 from pyjs.web.streams import ReadableStream
 from pyjs.web.url import URLSearchParams
 
@@ -60,33 +60,6 @@ class FetchLaterResult:
 
     def __init__(self):
         self.activated: bool = False
-
-
-@js.native
-class FormData:
-    """WebIDL source: @webref/idl/xhr.idl
-
-    MDN: https://developer.mozilla.org/docs/Web/API/FormData
-
-    Browser support: Chrome 5, Safari 5"""
-
-    pass
-
-    def __init__(
-        self, form: HTMLFormElement | None = None, submitter: HTMLElement | None = None
-    ): ...
-
-    def append(self, name: str, value: str) -> None: ...
-
-    def delete(self, name: str) -> None: ...
-
-    def get(self, name: str) -> File | str | None: ...
-
-    def getAll(self, name: str) -> list[File | str]: ...
-
-    def has(self, name: str) -> bool: ...
-
-    def set(self, name: str, value: str) -> None: ...
 
 
 @js.native

@@ -207,7 +207,7 @@ def test_typed_dict_reports_unknown_keys():
     )
 
 
-def test_json_parse_requires_a_json_object_schema():
+def test_json_parse_requires_a_json_compatible_annotation():
     ad(
         """\
         from pyjs.javascript import JSON
@@ -245,8 +245,10 @@ def test_json_parse_requires_a_json_object_schema():
             'value: Record = JSON.parse("{}")',
             "                ^^^^^^^^^^^^^^^^",
             "pyjs.CompilationError: Type argument Record for T does not satisfy "
-            "bound JSONObject | list[JSONObject] [PYJS1104]",
-            "help: Pass a JSONObject | list[JSONObject] subtype for T.",
+            "bound JSONObject | list[JSONObject] | str | bool | int | float | "
+            "NoneType | list[str | bool | int | float | NoneType] [PYJS1104]",
+            "help: Pass a JSONObject | list[JSONObject] | str | bool | int | float | "
+            "NoneType | list[str | bool | int | float | NoneType] subtype for T.",
         ),
         filename="json_parse.py",
     )
@@ -256,16 +258,18 @@ def test_json_parse_requires_a_json_object_schema():
         from pyjs.javascript import JSON
 
         def main():
-            values: list[int] = JSON.parse("[]")
+            values: set[int] = JSON.parse("[]")
         """,
         diagnostic_text(
             "json_parse.py",
             4,
-            'values: list[int] = JSON.parse("[]")',
-            "                    ^^^^^^^^^^^^^^^^",
-            "pyjs.CompilationError: Type argument list[int] for T does not "
-            "satisfy bound JSONObject | list[JSONObject] [PYJS1104]",
-            "help: Pass a JSONObject | list[JSONObject] subtype for T.",
+            'values: set[int] = JSON.parse("[]")',
+            "                   ^^^^^^^^^^^^^^^^",
+            "pyjs.CompilationError: Type argument set[int] for T does not "
+            "satisfy bound JSONObject | list[JSONObject] | str | bool | int | float | "
+            "NoneType | list[str | bool | int | float | NoneType] [PYJS1104]",
+            "help: Pass a JSONObject | list[JSONObject] | str | bool | int | float | "
+            "NoneType | list[str | bool | int | float | NoneType] subtype for T.",
         ),
         filename="json_parse.py",
     )

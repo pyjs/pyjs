@@ -5,7 +5,12 @@ import weakref
 from typing import cast
 
 from pyjs import js, nojs
-from pyjs.decorators import ParameterLifetime, configure_js, native_operation
+from pyjs.decorators import (
+    ParameterLifetime,
+    configure_js,
+    native_operation,
+    own_js_decoration,
+)
 from pyjs.state import StateField
 from pyjs.web._dom_storage import _parts, _serialize_attribute, _set_serialized_attribute
 from pyjs.web.dom import Element, document
@@ -65,9 +70,14 @@ def custom_element_javascript(
     tag_name: str,
     state_fields: dict[str, StateField],
     effects: dict[str, tuple[str, ...]],
+    form_associated: bool = False,
 ) -> str:
+    # The browser reads this static flag during registration, outside analyzed code.
+    registration = f"customElements.define({tag_name!r}, {class_name})"
+    if form_associated:
+        registration = f"{class_name}.formAssociated = true;\n" + registration
     if not state_fields:
-        return f"customElements.define({tag_name!r}, {class_name})"
+        return registration
     lines = [field.javascript(class_name) for field in state_fields.values()]
     attributes = [field.attribute_name for field in state_fields.values()]
     lines.append(f"{class_name}.observedAttributes = {attributes!r};")
@@ -90,7 +100,7 @@ def custom_element_javascript(
     lines.append(f"{class_name}.prototype._run_initial_state_effects = function() {{")
     lines.extend(f"this.{method_name}();" for method_name in initial_methods)
     lines.append("};")
-    lines.append(f"customElements.define({tag_name!r}, {class_name});")
+    lines.append(registration + ";")
     return "\n".join(lines)
 
 
@@ -134,6 +144,15 @@ class CustomElementMetaclass(HTMLElementMetaclass):
         namespace["observedAttributes"] = [
             field.attribute_name for field in state_fields.values()
         ]
+        base_decoration = own_js_decoration(bases[0]) if len(bases) == 1 else None
+        inherits_state = (
+            base_decoration is not None
+            and base_decoration.post_definition_source is not None
+            and not any(
+                isinstance(value, StateField) or getattr(value, "__pyjs_effect_fields__", ())
+                for value in namespace.values()
+            )
+        )
         if name not in ("CustomElement", "Widget"):
             tag = re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", name)
             tag = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1-\2", tag)
@@ -142,11 +161,14 @@ class CustomElementMetaclass(HTMLElementMetaclass):
                 lower_tag = "pyjs-" + lower_tag
             upper_tag = lower_tag.upper()
             def post_definition(*args):
+                # Reuse state only when the base emits its own descriptors and
+                # dispatchers. Calls through `this` still reach effect overrides.
                 return custom_element_javascript(
                     name,
                     lower_tag,
-                    state_fields,
+                    {} if inherits_state else state_fields,
                     state_effects,
+                    getattr(cls, "formAssociated", False),
                 )
 
             namespace = {
@@ -183,6 +205,10 @@ class CustomElement(HTMLElement, metaclass=CustomElementMetaclass):
         "connectedMoveCallback",
         "adoptedCallback",
         "attributeChangedCallback",
+        "formAssociatedCallback",
+        "formDisabledCallback",
+        "formResetCallback",
+        "formStateRestoreCallback",
     )
 
     @js

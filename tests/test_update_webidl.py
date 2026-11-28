@@ -581,6 +581,26 @@ def test_module_imports_reuse_javascript_types_instead_of_creating_local_stubs()
     assert python_type("bigint") == "int"
 
 
+def test_form_data_has_one_definition_for_network_and_form_internals():
+    registry = {
+        "FormData": Definition("interface", "FormData", source="xhr.idl",
+            members=[Member("operation", "append", "undefined",
+                            source="xhr.idl")]),
+        "ElementInternals": Definition("interface", "ElementInternals",
+            source="html.idl",
+            members=[Member("operation", "setFormValue", "undefined",
+                            [Argument("value", "FormData")], source="html.idl")]),
+    }
+    owners = {"xhr.idl": "network", "html.idl": "html"}
+    html = selected_definitions(registry, ModuleSpec("html", ("html.idl",)), owners)
+    assert not html["FormData"].stub
+    assert [member.name for member in html["FormData"].members] == ["append"]
+    network = ModuleSpec("network", ("xhr.idl",))
+    imports = module_imports(registry, network, owners, {"FormData"})
+    assert imports["pyjs.web.html"] == ("FormData",)
+    assert "FormData" not in selected_definitions(registry, network, owners, imports)
+
+
 def test_module_dependency_graph_reports_cycles():
     specs = (
         ModuleSpec("dom", imports={"pyjs.web.events": ("Event",)}),

@@ -16639,6 +16639,20 @@ def hydration_ref_call(value: ast.expr) -> Call | None:
     return None
 
 
+def hydration_replays_call(func, elements) -> bool:
+    from pyjs.web.domx import ProxyElement
+
+    if func.attr == "addEventListener":
+        return True
+    method = func.obj
+    # Native DOM construction has already happened during SSR. Replaying those
+    # mutations can erase user input and refer to unavailable constructor args.
+    native = isinstance(method, Function) and method.cls is not None and (
+        is_native_for(method.cls.py_obj, "js") or method.cls.py_obj is ProxyElement
+    )
+    return func.value.obj in elements and not native
+
+
 class HydrationGraphVisitor(ast.NodeVisitor):
     def __init__(self, func: Function, entry_point: Function):
         self.func = func
@@ -16702,7 +16716,7 @@ class HydrationGraphVisitor(ast.NodeVisitor):
                         "registering the event listener."
                     ),
                 )
-        if func.value.obj in self.elements or func.attr == "addEventListener":
+        if hydration_replays_call(func, self.elements):
             self.has_bindings = True
             if func.attr == "addEventListener":
                 self.client.visit(func.value)

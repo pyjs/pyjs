@@ -676,9 +676,9 @@ def _stringify_unchecked(value: object) -> str:
 
 @js.native
 class JSON:
-    """Parse typed object records and serialize JSON-compatible values."""
+    """Parse typed JSON values and serialize JSON-compatible values."""
     @staticmethod
-    def parse[T: JSONObject | list[JSONObject]](value: str) -> T:
+    def parse[T: JSONObject | list[JSONObject] | JSONScalar | list[JSONScalar]](value: str) -> T:
         return json.loads(value)
 
     @staticmethod
