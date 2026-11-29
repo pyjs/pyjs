@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- JVM and Android model JSON validators reuse fixed schema pattern tables
+  across records instead of decoding them on every validation.
+
 - Type guards no longer narrow subsequent `@property` accesses, which invoke
   the getter again and may return different values. This applies consistently
   to None checks, `isinstance`, truthiness and literal comparisons, including
