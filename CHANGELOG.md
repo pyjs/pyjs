@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Android apps can display and edit portable diagrams on a native Canvas,
+  with node dragging, panning, pinch zoom and cancellable drag previews.
+
 - JVM and Android model JSON validators reuse fixed schema pattern tables
   across records instead of decoding them on every validation.
 
