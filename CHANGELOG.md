@@ -13,6 +13,8 @@
   disclosure and restores focus to its trigger.
 - Tabs, accordions and disclosures preserve the panel's layout and inline
   styles when opened or closed.
+- NativeSelect returns the HTMLSelectElement directly, including its native
+  picker, value and change event.
 - Toggle exposes its native button as `.control` and supports clicks after
   server rendering. Arrow keys move focus among enabled buttons in a
   ToggleGroup without changing which buttons are pressed.

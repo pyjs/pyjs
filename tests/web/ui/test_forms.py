@@ -7,8 +7,10 @@ from examples.components.catalog import CatalogForm
 from pyjs import js
 from pyjs.javascript.transpiler import bundle
 from pyjs.tooling.browser import Browser
-from pyjs.web.domx import tag
+from pyjs.web.domx import ref, tag
+from pyjs.web.events import Event
 from pyjs.web.ssr import render_html
+from pyjs.web.ui import Widget
 from pyjs.web.ui.checkbox import Checkbox, CheckboxTarget
 from pyjs.web.ui.field import (
     Field,
@@ -21,8 +23,55 @@ from pyjs.web.ui.field import (
 )
 from pyjs.web.ui.input import Input
 from pyjs.web.ui.label import Label
+from pyjs.web.ui.native_select import NativeSelect, NativeSelectOption
 from pyjs.web.ui.switch import Switch
 from pyjs.web.ui.textarea import Textarea
+from tests.web.ui.serve import write_page
+
+
+@js
+class NativeRegionField(Widget):
+    def __init__(self):
+        super().__init__()
+        self.region = ref(NativeSelect(
+            NativeSelectOption("east", "East", selected=True),
+            NativeSelectOption("west", "West", disabled=True),
+            NativeSelectOption("north", "North"), name="region",
+        ))
+        self.add(tag("label", "Region", self.region))
+
+    def initialize(self):
+        self.region.addEventListener("change", self.changed)
+
+    def changed(self, event: Event):
+        self.setAttribute("data-changed", self.region.value)
+
+
+@js
+def native_region_form():
+    return tag("form", NativeRegionField(), tag("button", {"type": "reset"}, "Reset"))
+
+
+@pytest.mark.pyjs_python
+def test_native_select_retains_its_control_through_hydration(tmp_path):
+    async def run():
+        page_path = write_page(tmp_path / "region.html", native_region_form)
+        async with Browser() as browser:
+            page = await browser.new_page(page_path.as_uri())
+            await page.wait_for("document.querySelector('native-region-field')._initialized",
+                                "native field hydration")
+            value = "new FormData(document.querySelector('form')).get('region')"
+            assert await page.evaluate(value) == "east"
+            await page.press("Tab")
+            assert await page.evaluate("document.activeElement === document.querySelector('label').control")
+            await page.press("ArrowDown")
+            assert await page.evaluate(value) == "north"
+            assert await page.evaluate("document.querySelector('[data-changed]').dataset.changed") == "north"
+            await page.click("button[type=reset]")
+            assert await page.evaluate(value) == "east"
+            assert not page.exceptions, page.exceptions
+
+    asyncio.run(run())
 
 
 @pytest.mark.pyjs_python

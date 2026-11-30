@@ -128,7 +128,8 @@ def test_remaining_form_and_navigation_primitives_use_native_semantics():
     assert 'data-bound="' not in render_html(input_group)
     assert 'data-bound="' not in render_html(MessageScroller("One", "Two"))
     assert 'data-bound="' not in render_html(ScrollArea("Long content", height="10rem"))
-    assert native_select.children[0].getAttribute("aria-label") == "Number"
+    assert native_select.tagName == "SELECT"
+    assert native_select.getAttribute("aria-label") == "Number"
     assert pagination.getAttribute("aria-label") == "Pagination"
     assert current_page.getAttribute("aria-current") == "page"
     assert navigation.tagName == "NAV"
