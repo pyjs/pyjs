@@ -118,6 +118,11 @@ def viewport_contract() -> None:
     editor.begin(0.0, 0.0)
     editor.finish(20.0, 30.0)
     assert editor.viewport.x == -80.0 and editor.viewport.y == -70.0
+    editor.begin(0.0, 0.0)
+    editor.move(5.0, 5.0)
+    editor.cancel(preserve_viewport=True)
+    assert editor.viewport.x == -75.0 and editor.viewport.y == -65.0
+    assert not editor.active and editor.preview is editor.graph
     assert not editor.undo_stack
     editor.viewport.fit(editor.graph, 320.0, 240.0)
     for node in editor.graph.nodes:

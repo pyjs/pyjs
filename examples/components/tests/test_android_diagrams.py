@@ -1,7 +1,14 @@
 import pytest
-from pyjs.android import View
+from pyjs.android import Context, View
 from pyjs.android.diagram import DiagramView
-from pyjs.android.motion import MotionEvent, obtain_motion_event, uptime_millis
+from pyjs.android.motion import (
+    MotionEvent,
+    PointerCoords,
+    PointerProperties,
+    obtain_motion_event,
+    obtain_pointer_event,
+    uptime_millis,
+)
 from pyjs.android.testing import (
     NoMatchingViewException,
     ViewAssertion,
@@ -10,7 +17,7 @@ from pyjs.android.testing import (
     launch,
     recreate,
 )
-from pyjs.java import f32, i32
+from pyjs.java import JVMArray, f32, i32
 from pyjs.ui.diagram import DiagramEditor
 from pyjs_examples.components.diagram_android import DiagramActivity
 
@@ -56,6 +63,40 @@ class RebindOnDown(ViewAssertion):
         assert not previous.active and not previous.undo_stack
 
 
+class SelectionCanvas(DiagramView):
+    def __init__(self, context: Context):
+        super().__init__(context)
+        self.notifications = 0
+
+    def selection_changed(self) -> None:
+        self.notifications += 1
+
+
+class SelectThenDrag(ViewAssertion):
+    def check(self, view: View | None, error: NoMatchingViewException | None) -> None:
+        assert error is None and isinstance(view, DiagramView)
+        canvas = SelectionCanvas(view.getContext())
+        canvas.configure(DiagramEditor(view.state.graph))
+        node = canvas.state.graph.nodes[0]
+        x, y = node.x + node.width / 2.0, node.y + node.height / 2.0
+        down = uptime_millis()
+        canvas.performClick()
+        touch(canvas, MotionEvent.ACTION_DOWN, 4.0, 4.0, down, 0)
+        touch(canvas, MotionEvent.ACTION_UP, 4.0, 4.0, down, 20)
+        assert canvas.notifications == 0
+        down += 600
+        touch(canvas, MotionEvent.ACTION_DOWN, x, y, down, 0)
+        touch(canvas, MotionEvent.ACTION_UP, x, y, down, 20)
+        assert canvas.notifications == 1 and canvas.state.selected_nodes == [node.id]
+        down += 80
+        touch(canvas, MotionEvent.ACTION_DOWN, x, y, down, 0)
+        for step in range(1, 7):
+            touch(canvas, MotionEvent.ACTION_MOVE, x, y + step * 12.0, down, step * 10)
+        touch(canvas, MotionEvent.ACTION_UP, x, y + 72.0, down, 80)
+        assert abs(canvas.state.graph.nodes[0].y - node.y - 72.0) < 0.01
+        assert canvas.state.viewport.scale == 1.0 and canvas.notifications == 1
+
+
 class InterruptedDrag(ViewAssertion):
     def check(self, view: View | None, error: NoMatchingViewException | None) -> None:
         assert error is None and isinstance(view, DiagramView)
@@ -76,6 +117,36 @@ class InterruptedDrag(ViewAssertion):
             assert state.preview is graph and not state.active
             assert view.state.graph is graph and not view.state.undo_stack
             assert not view.state.selected_nodes
+
+
+class PanIntoPinch(ViewAssertion):
+    def check(self, view: View | None, error: NoMatchingViewException | None) -> None:
+        assert error is None and isinstance(view, DiagramView)
+        down = uptime_millis()
+        touch(view, MotionEvent.ACTION_DOWN, 2.0, 2.0, down, 0)
+        touch(view, MotionEvent.ACTION_MOVE, 62.0, 2.0, down, 40)
+        pan = view.state.viewport.x
+        assert abs(pan - 60.0) < 0.01
+        fingers = JVMArray[PointerProperties](2)
+        points = JVMArray[PointerCoords](2)
+        for i in range(2):
+            finger = PointerProperties()
+            finger.id = i32(i)
+            finger.toolType = MotionEvent.TOOL_TYPE_FINGER
+            fingers[i] = finger
+            point = PointerCoords()
+            point.x = f32((62.0 + 100.0 * i) * view.density)
+            point.y = f32(2.0 * view.density)
+            points[i] = point
+        # The high byte names the finger that just went down.
+        event = obtain_pointer_event(down, down + 60, i32(MotionEvent.ACTION_POINTER_DOWN + 256),
+                                     2, fingers, points, 0, 0, f32(1.0), f32(1.0), 0, 0, 0x1002, 0)
+        try:
+            assert view.dispatchTouchEvent(event)
+            assert not view.state.active and view.state.viewport.x == pan
+        finally:
+            event.recycle()
+            touch(view, MotionEvent.ACTION_CANCEL, 62.0, 2.0, down, 80)
 
 
 class DecisionPosition(ViewAssertion):
@@ -105,3 +176,13 @@ def test_native_decision_tree_move_undo_redo_and_recreation() -> None:
 def test_refreshing_editor_before_touch_still_drags_the_current_node() -> None:
     launch(DiagramActivity)
     by_id(i32(701)).check(RebindOnDown())
+
+
+def test_rapid_drag_after_selecting_a_node_moves_it_without_zooming() -> None:
+    launch(DiagramActivity)
+    by_id(i32(701)).check(SelectThenDrag())
+
+
+def test_placing_a_second_finger_preserves_the_live_pan() -> None:
+    launch(DiagramActivity)
+    by_id(i32(701)).check(PanIntoPinch())

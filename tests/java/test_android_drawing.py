@@ -137,6 +137,7 @@ def test_drawing_surface_matches_installed_android_sdk():
         "android/view/ScaleGestureDetector": {
             ("<init>", "(Landroid/content/Context;Landroid/view/ScaleGestureDetector$OnScaleGestureListener;)V"),
             ("onTouchEvent", "(Landroid/view/MotionEvent;)Z"), ("isInProgress", "()Z"),
+            ("setQuickScaleEnabled", "(Z)V"),
             ("getScaleFactor", "()F"), ("getFocusX", "()F"), ("getFocusY", "()F"),
         },
     }

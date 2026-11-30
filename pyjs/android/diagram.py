@@ -79,7 +79,7 @@ class _Scale(OnScaleGestureListener):
         self.view = view
 
     def onScaleBegin(self, detector: ScaleGestureDetector) -> bool:
-        self.view.cancel_pointer()
+        self.view.cancel_pointer(True)
         return True
 
     def onScale(self, detector: ScaleGestureDetector) -> bool:
@@ -107,6 +107,7 @@ class DiagramView(View):
         self.density = float(context.get_resources().get_display_metrics().density)
         self.paint = Paint(Paint.ANTI_ALIAS_FLAG)
         self.scale_detector = ScaleGestureDetector(context, _Scale(self))
+        self.scale_detector.setQuickScaleEnabled(False)
         self.pointer = -1
         self.tracking = False
         self.setContentDescription("Diagram: drag nodes to move, background to pan, pinch to zoom")
@@ -141,8 +142,8 @@ class DiagramView(View):
         if parent is not None:
             parent.requestDisallowInterceptTouchEvent(disallow)
 
-    def cancel_pointer(self) -> None:
-        self.state.cancel()
+    def cancel_pointer(self, preserve_viewport: bool = False) -> None:
+        self.state.cancel(preserve_viewport)
         self.pointer = -1
         self.invalidate()
 
@@ -156,11 +157,6 @@ class DiagramView(View):
         self.end_gesture()
         super().onDetachedFromWindow()
 
-    def performClick(self) -> bool:
-        super().performClick()
-        self.selection_changed()
-        return True
-
     def onTouchEvent(self, event: MotionEvent) -> bool:
         action = event.getActionMasked()
         if action == MotionEvent.ACTION_DOWN:
@@ -173,7 +169,7 @@ class DiagramView(View):
         self.scale_detector.onTouchEvent(event)
         if action == MotionEvent.ACTION_POINTER_DOWN:
             # Cancel before the platform recognizer crosses its pinch threshold.
-            self.cancel_pointer()
+            self.cancel_pointer(True)
             return True
         if action == MotionEvent.ACTION_CANCEL:
             self.end_gesture()
@@ -190,11 +186,15 @@ class DiagramView(View):
                 x, y = float(event.get_x_at(index)) / self.density, float(event.get_y_at(index)) / self.density
                 if action == MotionEvent.ACTION_UP:
                     before = self.state.graph
+                    nodes = list(self.state.selected_nodes) if not self.state.dragged else []
+                    edges = list(self.state.selected_edges) if not self.state.dragged else []
                     self.state.finish(x, y)
                     self.pointer = -1
                     if self.state.graph is not before:
                         self.graph_changed()
                     elif not self.state.dragged:
+                        if nodes != self.state.selected_nodes or edges != self.state.selected_edges:
+                            self.selection_changed()
                         self.performClick()
                 else:
                     self.state.move(x, y)

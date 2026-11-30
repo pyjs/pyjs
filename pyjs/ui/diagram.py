@@ -456,8 +456,9 @@ class DiagramEditor:
         self.active = False
         return self.commit(graph) if graph is not self.graph else self.graph
 
-    def cancel(self) -> None:
-        if self.active:
+    def cancel(self, preserve_viewport: bool = False) -> None:
+        """Discard the preview; keep a live pan when handing off to pinch zoom."""
+        if self.active and not preserve_viewport:
             self.viewport.x = self.pan_x
             self.viewport.y = self.pan_y
         self.active = False
