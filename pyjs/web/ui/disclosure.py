@@ -9,4 +9,4 @@ def set_disclosure(root: Element, trigger: Element, content: Element, open: bool
     trigger.setAttribute("aria-expanded", "true" if open else "false")
     trigger.setAttribute("data-state", state)
     content.setAttribute("data-state", state)
-    content.setAttribute("style", "display: block" if open else "display: none")
+    content.toggleAttribute("hidden", not open)

@@ -10,6 +10,19 @@ from pyjs.web.ui.collection import keyboard_destination
 
 
 @js
+def _set_trigger(trigger: Element, active: bool):
+    trigger.setAttribute("aria-selected", "true" if active else "false")
+    trigger.setAttribute("data-state", "active" if active else "inactive")
+    trigger.setAttribute("tabindex", "0" if active else "-1")
+
+
+@js
+def _set_panel(panel: Element, active: bool):
+    panel.setAttribute("data-state", "active" if active else "inactive")
+    panel.toggleAttribute("hidden", not active)
+
+
+@js
 class Tab:
     def __init__(self, value: str, label: str, *children):
         self.value = value
@@ -48,18 +61,8 @@ class Tab:
         self.content.setAttribute("aria-labelledby", trigger_id)
 
     def set_active(self, active: bool):
-        if active:
-            self.trigger.setAttribute("aria-selected", "true")
-            self.trigger.setAttribute("data-state", "active")
-            self.trigger.setAttribute("tabindex", "0")
-            self.content.setAttribute("data-state", "active")
-            self.content.setAttribute("style", "display: block")
-        else:
-            self.trigger.setAttribute("aria-selected", "false")
-            self.trigger.setAttribute("data-state", "inactive")
-            self.trigger.setAttribute("tabindex", "-1")
-            self.content.setAttribute("data-state", "inactive")
-            self.content.setAttribute("style", "display: none")
+        _set_trigger(self.trigger, active)
+        _set_panel(self.content, active)
 
 
 @js
@@ -105,15 +108,11 @@ class TabGroup(Widget):
     def select(self, value: str, focus: bool = False):
         for trigger in self.triggers():
             active = trigger.getAttribute("data-value") == value
-            trigger.setAttribute("aria-selected", "true" if active else "false")
-            trigger.setAttribute("data-state", "active" if active else "inactive")
-            trigger.setAttribute("tabindex", "0" if active else "-1")
+            _set_trigger(trigger, active)
             if active and focus:
                 trigger.focus()
         for content in self.querySelectorAll(":scope > [role=tabpanel]"):
-            active = content.getAttribute("data-value") == value
-            content.setAttribute("data-state", "active" if active else "inactive")
-            content.setAttribute("style", "display: block" if active else "display: none")
+            _set_panel(content, content.getAttribute("data-value") == value)
         self.setAttribute("value", value)
 
     def clicked(self, event: Event):

@@ -3,6 +3,7 @@ from pyjs.web.domx import a, button, div, ref, tag, tw
 from pyjs.web.events import Event, KeyboardEvent
 from pyjs.web.html import HTMLElement
 from pyjs.web.ui import Widget
+from pyjs.web.ui.disclosure import set_disclosure
 
 
 @js
@@ -38,12 +39,12 @@ class NavigationMenuItem(Widget):
             tw("relative list-item"),
             {
                 "data-slot": "navigation-menu-item",
-                "data-state": "closed",
                 "role": "listitem",
             },
             self.trigger,
             self.content,
         )
+        self.set_open(False)
         self.trigger.addEventListener("click", self.toggle)
         self.addEventListener("keydown", self.keydown)
 
@@ -51,12 +52,7 @@ class NavigationMenuItem(Widget):
         return self.getAttribute("data-state") == "open"
 
     def set_open(self, open: bool):
-        self.setAttribute("data-state", "open" if open else "closed")
-        self.trigger.setAttribute("aria-expanded", "true" if open else "false")
-        if open:
-            self.content.removeAttribute("hidden")
-        else:
-            self.content.setAttribute("hidden", "")
+        set_disclosure(self, self.trigger, self.content, open)
 
     def toggle(self, event: Event):
         self.set_open(not self.is_open())

@@ -22,8 +22,8 @@ def test_tabs_select_with_pointer_and_keyboard():
     bubbling_click(password.trigger)
     assert tabs.current_value() == "password"
     assert password.trigger.getAttribute("aria-selected") == "true"
-    assert password.content.getAttribute("style") == "display: block"
-    assert account.content.getAttribute("style") == "display: none"
+    assert not password.content.hasAttribute("hidden")
+    assert account.content.hasAttribute("hidden")
 
     press_key(password.trigger, "ArrowRight")
     assert tabs.current_value() == "account"
@@ -90,9 +90,9 @@ def test_single_accordion_toggles_and_moves_keyboard_focus():
 
     bubbling_click(second.icon)
     assert first.trigger.getAttribute("aria-expanded") == "false"
-    assert first.content.getAttribute("style") == "display: none"
+    assert first.content.hasAttribute("hidden")
     assert second.trigger.getAttribute("aria-expanded") == "true"
-    assert second.content.getAttribute("style") == "display: block"
+    assert not second.content.hasAttribute("hidden")
 
     press_key(second.trigger, "ArrowDown")
     assert document.activeElement is first.trigger

@@ -28,11 +28,11 @@ def test_collapsible_toggles_native_button_state():
     assert collapsible.trigger.getAttribute("aria-controls") == collapsible.content.getAttribute(
         "id"
     )
-    assert collapsible.content.getAttribute("style") == "display: block"
+    assert not collapsible.content.element.hasAttribute("hidden")
 
     cast(HTMLElement, collapsible.trigger.element).click()
     assert not collapsible.is_open()
-    assert collapsible.content.getAttribute("style") == "display: none"
+    assert collapsible.content.element.hasAttribute("hidden")
 
 
 @js

@@ -32,8 +32,8 @@ def test_tabs_and_accordion_store_initial_state_in_the_dom():
     assert account.trigger.getAttribute("aria-selected") == "true"
     assert account.trigger.getAttribute("aria-controls") == account.content.getAttribute("id")
     assert account.content.getAttribute("aria-labelledby") == account.trigger.getAttribute("id")
-    assert account.content.getAttribute("style") == "display: block"
-    assert password.content.getAttribute("style") == "display: none"
+    assert not account.content.hasAttribute("hidden")
+    assert password.content.hasAttribute("hidden")
     assert accordion.getAttribute("multiple") == "false"
     assert accordion.children[0] is first
     assert accordion.get_items()[1] is second
@@ -41,7 +41,7 @@ def test_tabs_and_accordion_store_initial_state_in_the_dom():
     assert first.trigger.getAttribute("aria-controls") == first.content.getAttribute("id")
     assert first.content.getAttribute("aria-labelledby") == first.trigger.getAttribute("id")
     assert first.content.getAttribute("role") == "region"
-    assert second.content.getAttribute("style") == "display: none"
+    assert second.content.hasAttribute("hidden")
 
 
 @pytest.mark.pyjs_python
@@ -67,12 +67,14 @@ def test_accordion_values_must_be_unique_within_the_group():
 
 @js
 def collection_page():
+    more = Tab("more", "More", Collapsible(CollapsibleTrigger("Details"),
+               CollapsibleContent({"style": "display: grid; gap: 5px"}, "Detail text")))
+    more.content.setAttribute("style", "display: flex")
     return div(
         TabGroup(Tab("main", "Main", AccordionGroup(
             AccordionItem("first", "First question", "Answer"),
             AccordionItem("next", "Next question", "Answer"))),
-            Tab("more", "More", Collapsible(CollapsibleTrigger("Details"),
-                                           CollapsibleContent("Detail text"))),
+            more,
             default_value="main"),
         NavigationMenuItem(NavigationMenuTrigger("Docs"), NavigationMenuContent(
             NavigationMenuLink("#reference", "Reference"))),
@@ -96,9 +98,15 @@ def test_rendered_collections_hydrate_with_working_keyboard_and_disclosure(tmp_p
             await page.press('ArrowDown')
             assert await page.evaluate("document.activeElement.textContent.includes('Next question')")
             assert await page.attribute('[role=tab][data-value=main]', 'aria-selected') == 'true'
+            assert await page.evaluate("""getComputedStyle(document.querySelector(
+                '[role=tabpanel][data-value=more]')).display === 'none'""")
             await page.pointer_click('[role=tab][data-value=more]')
+            assert await page.evaluate("""getComputedStyle(document.querySelector(
+                '[role=tabpanel][data-value=more]')).display === 'flex'""")
             await page.pointer_click('[data-slot=collapsible-trigger]')
             assert await page.attribute('[data-slot=collapsible-content]', 'data-state') == 'open'
+            assert await page.evaluate("""getComputedStyle(document.querySelector(
+                '[data-slot=collapsible-content]')).display === 'grid'""")
             nav = '[data-slot=navigation-menu-trigger]'
             await page.pointer_click(nav)
             assert await page.attribute(nav, 'aria-controls') == await page.attribute(

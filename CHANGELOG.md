@@ -11,6 +11,8 @@
 - Nested tab groups retain independent selections. Arrow keys move between
   menu-bar triggers and between open menus. Escape closes a navigation
   disclosure and restores focus to its trigger.
+- Tabs, accordions and disclosures preserve the panel's layout and inline
+  styles when opened or closed.
 - Toggle exposes its native button as `.control` and supports clicks after
   server rendering. Arrow keys move focus among enabled buttons in a
   ToggleGroup without changing which buttons are pressed.

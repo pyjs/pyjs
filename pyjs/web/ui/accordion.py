@@ -26,7 +26,7 @@ class AccordionItem(Widget):
         self.icon = ref(
             tag(
                 "span",
-                tw("pointer-events-none text-slate-500 transition-transform"),
+                tw("pointer-events-none text-slate-500 transition-transform group-aria-expanded/accordion:rotate-180"),
                 {"aria-hidden": "true", "data-slot": "accordion-trigger-icon"},
                 "⌄",
             )
@@ -35,7 +35,7 @@ class AccordionItem(Widget):
             tag(
                 "button",
                 tw(
-                    "flex w-full items-center justify-between gap-4 py-4 text-left text-sm "
+                    "group/accordion flex w-full items-center justify-between gap-4 py-4 text-left text-sm "
                     "font-medium text-slate-950 hover:underline focus-visible:outline-none "
                     "focus-visible:ring-2 focus-visible:ring-slate-400"
                 ),
@@ -82,7 +82,6 @@ class AccordionItem(Widget):
 
     def set_open(self, open: bool):
         set_disclosure(self, self.trigger, self.content, open)
-        self.icon.setAttribute("style", "transform: rotate(180deg)" if open else "")
 
 
 @js
