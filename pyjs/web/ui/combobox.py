@@ -93,7 +93,7 @@ class Combobox(ChoiceField):
         filter_choice_groups(self.list)
         self.status.toggleAttribute("hidden", count > 0 and not self.status.hasAttribute("data-message"))
         index = 0
-        if matches_selection:
+        if matches_selection and self._editing:
             for position, item in enumerate(self.navigation.available()):
                 if item.getAttribute("data-value") == value:
                     index = position
