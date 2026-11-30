@@ -259,6 +259,7 @@ class ChoiceField(Widget):
         self.control.setAttribute("aria-expanded", "true")
         self.panel.open(self, on_close=self.close)
         document.addEventListener("click", self)
+        document.addEventListener("focusin", self)
         self.highlight(0)
 
     def close(self):
@@ -266,12 +267,17 @@ class ChoiceField(Widget):
         self.control.setAttribute("aria-expanded", "false")
         self.control.removeAttribute("aria-activedescendant")
         document.removeEventListener("click", self)
+        document.removeEventListener("focusin", self)
         self.panel.close()
 
     def disconnected(self):
         self.close()
 
     def handleEvent(self, event: Event):
+        # Pressing a non-focusable portalled option moves focus to its modal
+        # dialog before the click. Let the click decide which item was chosen.
+        if event.type == "focusin" and event.target is self.panel.container:
+            return
         if not event_within(event, self, self.panel):
             self.close()
 

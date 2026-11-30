@@ -35,6 +35,7 @@ class Combobox(ChoiceField):
                  {"data-slot": "combobox"})
         self.replaceChildren(div(tw("flex items-center"), self.control, self.clear, self.trigger),
                              self.panel, self.submission)
+        self._editing = False
         self.input.value = "" if value is None else self.label_for(value)
         self.input.setAttribute("value", self.input.value)
         self._sync_clear()
@@ -44,6 +45,7 @@ class Combobox(ChoiceField):
         return cast(HTMLInputElement, self.control)
 
     def initialize(self):
+        self._editing = False
         super().initialize()
         # Validation and restoration focus the input without requesting a popup.
         self.input.addEventListener("input", self.on_input)
@@ -51,6 +53,7 @@ class Combobox(ChoiceField):
         self.clear.addEventListener("click", self.clear_clicked)
 
     def render_value(self):
+        self._editing = False
         self.input.value = self.label_for(self.selection.values[0]) if self.selection.values else ""
         self.input.setAttribute("value", self.input.value)
         self._sync_clear()
@@ -65,6 +68,13 @@ class Combobox(ChoiceField):
         super().open()
         self.filter_items()
 
+    def close(self):
+        if not self.multiple:
+            # The input's default value is the displayed label of the committed key.
+            self.input.value = self.input.getAttribute("value") or ""
+        self._editing = False
+        super().close()
+
     def toggle(self, event: Event):
         event.preventDefault()
         if self.is_open:
@@ -75,12 +85,20 @@ class Combobox(ChoiceField):
 
     def filter_items(self):
         query = self.input.value
-        if not self.multiple and self.selection.values and query == self.label_for(self.selection.values[0]):
+        value = None if self.multiple else self.value
+        matches_selection = value is not None and query == self.input.getAttribute("value")
+        if matches_selection and not self._editing:
             query = ""
         count = filter_items(self.navigation.items, query, ["data-label", "data-value"])
         filter_choice_groups(self.list)
         self.status.toggleAttribute("hidden", count > 0 and not self.status.hasAttribute("data-message"))
-        self.highlight(0)
+        index = 0
+        if matches_selection:
+            for position, item in enumerate(self.navigation.available()):
+                if item.getAttribute("data-value") == value:
+                    index = position
+                    break
+        self.highlight(index)
 
     def set_status(self, content: Element | None = None, *, busy: bool = False):
         """Show loading/error content beside the options without replacing the input."""
@@ -96,6 +114,7 @@ class Combobox(ChoiceField):
         self.filter_items()
 
     def on_input(self, event: Event):
+        self._editing = True
         self.open()
 
     def keydown(self, event: KeyboardEvent):
@@ -108,9 +127,11 @@ class Combobox(ChoiceField):
         draft = self.input.value
         selected = self.values
         label = self.label_for(selected[0]) if selected else None
-        searching = self.multiple or draft != label
+        editing = self._editing
+        searching = editing or self.multiple or draft != label
         super().replace_items(*items)
         if self.is_open and searching:
+            self._editing = editing
             self.input.value = draft
         if self.is_open:
             self.filter_items()

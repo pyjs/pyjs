@@ -6,6 +6,8 @@
   Pass `name` to submit selected keys with a native form. Required fields,
   fieldset disabling, reset and browser history restoration work across all
   three controls. Use `replace_items` to refresh the available choices.
+  Dismissing a single Combobox restores the submitted choice’s label.
+  Retyping that label preserves its key when labels repeat.
 - ModelForm supports typed custom controls. `ComboboxField` binds a
   searchable picker to a string field.
 - Nested tab groups retain independent selections. Arrow keys move between

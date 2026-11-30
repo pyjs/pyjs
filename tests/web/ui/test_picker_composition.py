@@ -50,6 +50,52 @@ def form_page():
     )
 
 
+@js
+def draft_page():
+    return form(
+        Combobox(ChoiceItem("a", "Alice"), ChoiceItem("b1", "Bob"), ChoiceItem("b2", "Bob"),
+                 label="Reviewer", name="reviewer", value="b2"),
+        button({"type": "button"}, "Next"),
+    )
+
+
+def test_single_search_displays_the_key_that_will_be_submitted(tmp_path):
+    async def scenario():
+        path = write_page(tmp_path / "draft.html", draft_page)
+        async with Browser() as browser:
+            page = await browser.new_page(path.as_uri())
+            await page.wait_for("document.querySelector('[name=reviewer]')._initialized", "picker hydration")
+            field = '[role="combobox"]'
+            submission = 'new FormData(document.querySelector("form")).get("reviewer")'
+            for action in ("Escape", "Tab", "outside focus", "outside click"):
+                await page.pointer_click(field)
+                await page.press("a", ctrl=True)
+                await page.insert_text("Alice")
+                if action == "outside focus":
+                    await page.evaluate("document.querySelector('form > button').focus()")
+                elif action == "outside click":
+                    await page.pointer_click("form > button")
+                else:
+                    await page.press(action)
+                assert await page.attribute(field, "aria-expanded") == "false", action
+                assert await page.evaluate("document.querySelector('[role=combobox]').value") == "Bob", action
+                assert await page.evaluate(submission) == "b2", action
+            await page.pointer_click(field)
+            await page.press("a", ctrl=True)
+            await page.insert_text("Bob")
+            assert await page.evaluate("document.querySelectorAll('[role=option]:not([hidden])').length") == 2
+            await page.press("Enter")
+            assert await page.evaluate(submission) == "b2"
+            await page.pointer_click(field)
+            await page.press("a", ctrl=True)
+            await page.insert_text("Ali")
+            await page.press("Enter")
+            assert await page.evaluate(submission) == "a"
+            assert not page.exceptions, page.exceptions
+
+    asyncio.run(scenario())
+
+
 def test_form_hydration_preserves_submission_and_uncommitted_search(tmp_path):
     source, css = bundle(form_page, include_main=True, call_main=False)
     path = tmp_path / "form.html"
@@ -70,6 +116,9 @@ def test_form_hydration_preserves_submission_and_uncommitted_search(tmp_path):
             assert await page.evaluate(
                 'document.querySelector("[name=search] input").value') == "Draft"
             assert await page.evaluate('document.querySelectorAll("input[type=hidden]:enabled").length') == 0
+            await page.evaluate('document.querySelector("[name=search] input").focus()')
+            await page.press("Tab")
+            assert await page.evaluate('document.querySelector("[name=search] input").value') == "Two"
             await page.evaluate('document.querySelector("form").reset()')
             assert await page.evaluate(
                 'document.querySelector("[name=search] input").value') == "Two"
