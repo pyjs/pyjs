@@ -8,6 +8,9 @@
   three controls. Use `replace_items` to refresh the available choices.
 - ModelForm supports typed custom controls. `ComboboxField` binds a
   searchable picker to a string field.
+- Nested tab groups retain independent selections. Arrow keys move between
+  menu-bar triggers and between open menus. Escape closes a navigation
+  disclosure and restores focus to its trigger.
 
 - Android browser tests restart Chrome within their dedicated, leased AVD
   while retaining its profile. Keyboard waits can include settled page

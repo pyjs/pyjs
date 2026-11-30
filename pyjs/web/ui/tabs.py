@@ -2,10 +2,11 @@ from typing import cast
 
 from pyjs import js
 from pyjs.web.dom import Element
-from pyjs.web.domx import tag, tw
+from pyjs.web.domx import ref, tag, tw
 from pyjs.web.events import Event, KeyboardEvent
 from pyjs.web.html import HTMLElement
 from pyjs.web.ui import Widget
+from pyjs.web.ui.collection import keyboard_destination
 
 
 @js
@@ -65,7 +66,7 @@ class Tab:
 class TabGroup(Widget):
     def __init__(self, *tabs: Tab, default_value: str):
         super().__init__()
-        tab_list = tag(
+        self.tab_list = ref(tag(
             "div",
             tw("inline-flex h-9 w-fit items-center rounded-lg bg-slate-100 p-1"),
             {
@@ -73,24 +74,24 @@ class TabGroup(Widget):
                 "data-slot": "tabs-list",
                 "role": "tablist",
             },
-        )
+        ))
         contents: list[HTMLElement] = []
         group_id = self.get_component_id()
         tab_index = 0
         for tab in tabs:
             tab.link(group_id + "-tab-" + str(tab_index))
             tab.set_active(tab.value == default_value)
-            tab_list.append(tab.trigger)
+            self.tab_list.append(tab.trigger)
             contents.append(tab.content)
             tab_index += 1
         self.add(
             tw("block w-full"),
             {"data-slot": "tabs", "value": default_value},
-            tab_list,
+            self.tab_list,
             *contents,
         )
-        self.addEventListener("click", self.clicked)
-        self.addEventListener("keydown", self.keydown)
+        self.tab_list.addEventListener("click", self.clicked)
+        self.tab_list.addEventListener("keydown", self.keydown)
 
     def current_value(self) -> str:
         value = self.getAttribute("value")
@@ -98,17 +99,18 @@ class TabGroup(Widget):
             return ""
         return value
 
+    def triggers(self) -> list[HTMLElement]:
+        return [cast(HTMLElement, item) for item in self.tab_list.children]
+
     def select(self, value: str, focus: bool = False):
-        triggers = self.querySelectorAll("[data-slot=tabs-trigger]")
-        contents = self.querySelectorAll("[data-slot=tabs-content]")
-        for trigger in triggers:
+        for trigger in self.triggers():
             active = trigger.getAttribute("data-value") == value
             trigger.setAttribute("aria-selected", "true" if active else "false")
             trigger.setAttribute("data-state", "active" if active else "inactive")
             trigger.setAttribute("tabindex", "0" if active else "-1")
             if active and focus:
-                cast(HTMLElement, trigger).focus()
-        for content in contents:
+                trigger.focus()
+        for content in self.querySelectorAll(":scope > [role=tabpanel]"):
             active = content.getAttribute("data-value") == value
             content.setAttribute("data-state", "active" if active else "inactive")
             content.setAttribute("style", "display: block" if active else "display: none")
@@ -123,48 +125,10 @@ class TabGroup(Widget):
                 self.select(value)
 
     def keydown(self, event: KeyboardEvent):
-        if (
-            event.key != "ArrowLeft"
-            and event.key != "ArrowRight"
-            and event.key != "Home"
-            and event.key != "End"
-        ):
-            return
         target = cast(Element, event.target)
-        trigger = target.closest("[data-slot=tabs-trigger]")
-        if trigger is None:
-            return
-        triggers = self.querySelectorAll("[data-slot=tabs-trigger]")
-        first_trigger: HTMLElement | None = None
-        last_trigger: HTMLElement | None = None
-        previous_trigger: HTMLElement | None = None
-        following_trigger: HTMLElement | None = None
-        found_current = False
-        for element in triggers:
-            item = cast(HTMLElement, element)
-            if first_trigger is None:
-                first_trigger = item
-            if item is trigger:
-                found_current = True
-                previous_trigger = last_trigger
-            elif found_current and following_trigger is None:
-                following_trigger = item
-            last_trigger = item
-        next_trigger: HTMLElement | None = None
-        if event.key == "Home":
-            next_trigger = first_trigger
-        elif event.key == "End":
-            next_trigger = last_trigger
-        elif event.key == "ArrowLeft":
-            next_trigger = previous_trigger
-            if next_trigger is None:
-                next_trigger = last_trigger
-        else:
-            next_trigger = following_trigger
-            if next_trigger is None:
-                next_trigger = first_trigger
-        event.preventDefault()
-        if next_trigger is not None:
-            value = next_trigger.getAttribute("data-value")
+        trigger = keyboard_destination(event.key, target, self.triggers(), horizontal=True)
+        if trigger is not None:
+            event.preventDefault()
+            value = trigger.getAttribute("data-value")
             if value is not None:
                 self.select(value, focus=True)

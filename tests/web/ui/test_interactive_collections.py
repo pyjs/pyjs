@@ -1,7 +1,21 @@
+import asyncio
+
 import pytest
 
+from pyjs import js
+from pyjs.tooling.browser import Browser
+from pyjs.web.domx import div
 from pyjs.web.ui.accordion import AccordionGroup, AccordionItem
+from pyjs.web.ui.collapsible import Collapsible, CollapsibleContent, CollapsibleTrigger
+from pyjs.web.ui.menubar import Menubar, MenubarItem, MenubarMenu
+from pyjs.web.ui.navigation_menu import (
+    NavigationMenuContent,
+    NavigationMenuItem,
+    NavigationMenuLink,
+    NavigationMenuTrigger,
+)
 from pyjs.web.ui.tabs import Tab, TabGroup
+from tests.web.ui.serve import write_page
 
 
 @pytest.mark.pyjs_python
@@ -48,3 +62,59 @@ def test_accordion_values_must_be_unique_within_the_group():
 
     with pytest.raises(ValueError, match="must be unique"):
         AccordionGroup(first, second)
+
+
+@js
+def collection_page():
+    return div(
+        TabGroup(Tab("main", "Main", AccordionGroup(
+            AccordionItem("first", "First question", "Answer"),
+            AccordionItem("next", "Next question", "Answer"))),
+            Tab("more", "More", Collapsible(CollapsibleTrigger("Details"),
+                                           CollapsibleContent("Detail text"))),
+            default_value="main"),
+        NavigationMenuItem(NavigationMenuTrigger("Docs"), NavigationMenuContent(
+            NavigationMenuLink("#reference", "Reference"))),
+        Menubar(MenubarMenu("File", MenubarItem("new", "New")),
+                MenubarMenu("Edit", MenubarItem("undo", "Undo"))),
+    )
+
+
+def test_rendered_collections_hydrate_with_working_keyboard_and_disclosure(tmp_path):
+    path = write_page(tmp_path / "collections.html", collection_page)
+
+    async def scenario():
+        async with Browser() as browser:
+            page = await browser.new_page(path.as_uri())
+            first = '[data-value=first] [data-slot=accordion-trigger]'
+            await page.pointer_click(first)
+            assert await page.attribute(first, 'aria-expanded') == 'true'
+            await page.press('ArrowDown')
+            assert await page.evaluate("document.activeElement.textContent.includes('Next question')")
+            assert await page.attribute('[role=tab][data-value=main]', 'aria-selected') == 'true'
+            await page.pointer_click('[role=tab][data-value=more]')
+            await page.pointer_click('[data-slot=collapsible-trigger]')
+            assert await page.attribute('[data-slot=collapsible-content]', 'data-state') == 'open'
+            nav = '[data-slot=navigation-menu-trigger]'
+            await page.pointer_click(nav)
+            assert await page.attribute(nav, 'aria-controls') == await page.attribute(
+                '[data-slot=navigation-menu-content]', 'id')
+            await page.press('Tab')
+            assert await page.evaluate("document.activeElement.textContent === 'Reference'")
+            await page.press('Escape')
+            assert await page.attribute(nav, 'aria-expanded') == 'false'
+            assert await page.evaluate("document.activeElement.matches('[data-slot=navigation-menu-trigger]')")
+            await page.press('Tab')
+            assert await page.evaluate("document.activeElement.textContent === 'File'")
+            await page.press('ArrowRight')
+            assert await page.evaluate("document.activeElement.textContent === 'Edit'")
+            await page.press('ArrowDown')
+            assert await page.evaluate("document.activeElement.textContent === 'Undo'")
+            await page.press('ArrowLeft')
+            assert await page.evaluate("document.activeElement.textContent === 'New'")
+            await page.press('Escape')
+            assert await page.evaluate("document.activeElement.textContent === 'File'")
+            assert await page.attribute('[data-slot=menubar-trigger]', 'tabindex') == '0'
+            assert not page.exceptions, page.exceptions
+
+    asyncio.run(scenario())

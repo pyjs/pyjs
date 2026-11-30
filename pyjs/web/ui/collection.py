@@ -1,7 +1,27 @@
 """Ordered item navigation shared by searchable controls and custom widgets."""
 
 from pyjs import js
+from pyjs.web.dom import Element
 from pyjs.web.html import HTMLElement
+
+
+@js
+def keyboard_destination(key: str, target: Element, triggers: list[HTMLElement], *,
+                         horizontal: bool = False) -> HTMLElement | None:
+    """Resolve a navigation key originating on a trigger in this group."""
+    previous = "ArrowLeft" if horizontal else "ArrowUp"
+    following = "ArrowRight" if horizontal else "ArrowDown"
+    if key not in (previous, following, "Home", "End"):
+        return None
+    for index, trigger in enumerate(triggers):
+        if trigger.contains(target):
+            if key == "Home":
+                return triggers[0]
+            if key == "End":
+                return triggers[-1]
+            step = -1 if key == previous else 1
+            return triggers[(index + step) % len(triggers)]
+    return None
 
 
 @js

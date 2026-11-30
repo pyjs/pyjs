@@ -54,6 +54,29 @@ def test_tab_relationship_ids_are_unique_across_groups():
 
 
 @js
+def test_nested_tabs_keep_independent_focus_and_selection():
+    first = Tab("first", "Inner first", "First detail")
+    second = Tab("second", "Inner second", "Second detail")
+    inner = TabGroup(first, second, default_value="first")
+    detail = Tab("first", "Details", inner)
+    summary = Tab("second", "Summary", "Summary detail")
+    outer = TabGroup(detail, summary, default_value="first")
+    mount(outer)
+
+    bubbling_click(second.trigger)
+    assert inner.current_value() == "second"
+    assert outer.current_value() == "first"
+    assert detail.trigger.getAttribute("aria-selected") == "true"
+    press_key(second.trigger, "ArrowRight")
+    assert document.activeElement is first.trigger
+    press_key(detail.trigger, "End")
+    assert document.activeElement is summary.trigger
+    assert outer.current_value() == "second"
+    assert first.trigger.getAttribute("aria-selected") == "true"
+    assert second.content.getAttribute("data-state") == "inactive"
+
+
+@js
 def test_single_accordion_toggles_and_moves_keyboard_focus():
     first = AccordionItem("first", "First question", "First answer", open=True)
     second = AccordionItem("second", "Second question", "Second answer")
