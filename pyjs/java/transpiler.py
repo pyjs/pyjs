@@ -70,6 +70,7 @@ from pyjs.analysis.value_representation import (
     analyzed_value_object,
 )
 from pyjs.decorators import JVMField, backend_metadata, is_declaration
+from pyjs.lib.pydantic.patterns import decode_pattern
 from pyjs.numeric import NumericFormat, numeric_format
 from pyjs.python import native as native_builtins
 
@@ -1750,6 +1751,13 @@ class JVMEmitter:
 
     def call(self, node: ast.Call) -> str:
         target = getattr(node.func, "obj", None)
+        if (isinstance(target, Function) and target.py_func is decode_pattern
+                and self.model_json_factory(self.current_function) and not node.keywords
+                and len(node.args) == 1 and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)):
+            from .json_codegen import load_schema_pattern
+
+            return load_schema_pattern(self, target, node.args[0].value)
         if isinstance(target, Function) and target.py_func is native_builtins._unpack_starred:
             raise JVMUnsupported("JVM starred unpacking is not implemented", node)
         if isinstance(target, Function) and target.py_func is format_exception:

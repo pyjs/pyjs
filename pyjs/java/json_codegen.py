@@ -8,8 +8,32 @@ from pyjs.lib.pydantic.constraints import field_constraints
 from pyjs.lib.pydantic.patterns import decode_pattern, encode_pattern, matches_pattern
 
 from . import double_to_string
+from .classfile import Bytecode, ClassFile, Field, Method
 from .json import JSONReader, quote
 from .models import field_default, field_info, is_model
+
+
+def load_schema_pattern(emitter, loader, encoded):
+    # Generated validators only read these tables. Class initialization
+    # safely publishes the decoded table on first use, even across threads.
+    owner = emitter.main_class_name + "$SchemaPattern$" + sha256(encoded.encode()).hexdigest()
+    descriptor = emitter.function_return_type(loader)
+    if owner not in emitter.class_files:
+        holder = ClassFile(owner, source_file=emitter.source_file)
+        holder.add_field(Field(0x0018, "program", descriptor))
+        code = Bytecode()
+        code.emit(0x13, holder.constants.string(encoded).to_bytes(2, "big"))
+        decode = holder.method_reference(emitter.function_owner(loader), emitter.function_name(loader),
+                                         emitter.descriptor(loader))
+        code.emit(0xB8, decode.to_bytes(2, "big"))
+        field = holder.field_reference(owner, "program", descriptor)
+        code.emit(0xB3, field.to_bytes(2, "big"))
+        code.emit(0xB1)
+        holder.add_method(Method(0x0008, "<clinit>", "()V", code.render(), None, 0))
+        emitter.class_files[owner] = holder
+    field = emitter.class_file.field_reference(owner, "program", descriptor)
+    emitter.code.emit(0xB2, field.to_bytes(2, "big"))
+    return descriptor
 
 
 class JSONCodegen:
