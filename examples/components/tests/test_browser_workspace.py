@@ -89,7 +89,9 @@ def test_workspace_navigation_date_picker_and_settings_are_interactive():
     app.tabs.select("tasks")
     assert app.tabs.current_value() == "tasks"
     task_panel = require_element(app, "[data-slot=tabs-content][data-value=tasks]")
-    assert task_panel.getAttribute("style") == "display: block"
+    assert task_panel.getBoundingClientRect().height > 0
+    app.tabs.select("overview")
+    assert task_panel.getBoundingClientRect().height == 0
 
     app.new_task_dialog.open()
     app.due_date.open()
