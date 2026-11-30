@@ -42,17 +42,17 @@ def test_toggle_and_single_toggle_group_keep_pressed_state_on_the_dom():
     center = Toggle("Center", value="center", pressed=True)
     right = Toggle("Right", value="right")
     group = ToggleGroup(left, center, right)
-    mount(standalone.element, group)
+    mount(standalone, group)
 
-    cast(HTMLElement, standalone.element).click()
-    cast(HTMLElement, right.element).click()
+    standalone.control.click()
+    right.control.click()
 
     assert not standalone.is_pressed()
     assert not center.is_pressed()
     assert right.is_pressed()
     assert group.current_value() == "right"
 
-    cast(HTMLElement, right.element).click()
+    right.control.click()
     assert group.current_value() == ""
 
 
@@ -63,12 +63,12 @@ def test_multiple_toggle_group_preserves_independent_pressed_states():
     group = ToggleGroup(bold, italic, multiple=True)
     mount(group)
 
-    cast(HTMLElement, bold.element).click()
-    cast(HTMLElement, italic.element).click()
+    bold.control.click()
+    italic.control.click()
     assert bold.is_pressed()
     assert italic.is_pressed()
 
-    cast(HTMLElement, bold.element).click()
+    bold.control.click()
     assert not bold.is_pressed()
     assert italic.is_pressed()
 

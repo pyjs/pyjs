@@ -1,14 +1,15 @@
 from typing import cast
 
 from pyjs import js
-from pyjs.web.dom import Element
-from pyjs.web.domx import ProxyElement, button, tw
-from pyjs.web.events import Event
+from pyjs.web.dom import Element, HTMLCollection
+from pyjs.web.domx import button, ref, tw
+from pyjs.web.events import Event, KeyboardEvent
 from pyjs.web.ui import Widget
+from pyjs.web.ui.collection import keyboard_destination
 
 
 @js
-class Toggle(ProxyElement):
+class Toggle(Widget):
     def __init__(
         self,
         *children: object,
@@ -17,7 +18,8 @@ class Toggle(ProxyElement):
         variant: str = "default",
         size: str = "default",
     ):
-        self.element = button(
+        super().__init__()
+        self.control = ref(button(
             tw(
                 "inline-flex h-9 items-center justify-center rounded-md px-3 text-sm font-medium "
                 "text-slate-700 outline-none transition-colors hover:bg-slate-100 "
@@ -34,18 +36,19 @@ class Toggle(ProxyElement):
                 "type": "button",
             },
             *children,
-        )
+        ))
+        self.add(self.control)
         if value is not None:
-            self.element.setAttribute("data-value", value)
+            self.control.setAttribute("data-value", value)
         self.set_pressed(pressed)
-        self.element.addEventListener("click", self.clicked)
+        self.control.addEventListener("click", self.clicked)
 
     def is_pressed(self) -> bool:
-        return self.element.getAttribute("aria-pressed") == "true"
+        return self.control.getAttribute("aria-pressed") == "true"
 
     def set_pressed(self, pressed: bool):
-        self.element.setAttribute("aria-pressed", "true" if pressed else "false")
-        self.element.setAttribute("data-state", "on" if pressed else "off")
+        self.control.setAttribute("aria-pressed", "true" if pressed else "false")
+        self.control.setAttribute("data-state", "on" if pressed else "off")
 
     def clicked(self, event: Event):
         self.set_pressed(not self.is_pressed())
@@ -62,7 +65,7 @@ class ToggleGroup(Widget):
         super().__init__()
         current_value = ""
         for item in items:
-            value = item.getAttribute("data-value")
+            value = item.control.getAttribute("data-value")
             if value is None:
                 raise ValueError("ToggleGroup items must define a value")
             if item.is_pressed():
@@ -82,6 +85,7 @@ class ToggleGroup(Widget):
             *items,
         )
         self.addEventListener("click", self.clicked)
+        self.addEventListener("keydown", self.keydown)
 
     def allows_multiple(self) -> bool:
         return self.getAttribute("data-multiple") == "true"
@@ -95,7 +99,8 @@ class ToggleGroup(Widget):
     def clicked(self, event: Event):
         target = cast(Element, event.target)
         selected = target.closest("[data-slot=toggle]")
-        if selected is None or self.allows_multiple():
+        if (selected is None or self.allows_multiple()
+                or selected.closest("[data-slot=toggle-group]") is not self):
             return
         if selected.getAttribute("aria-pressed") != "true":
             self.setAttribute("data-value", "")
@@ -103,8 +108,17 @@ class ToggleGroup(Widget):
         value = selected.getAttribute("data-value")
         if value is not None:
             self.setAttribute("data-value", value)
-        items = self.querySelectorAll("[data-slot=toggle]")
-        for item in items:
-            if item is not selected:
-                item.setAttribute("aria-pressed", "false")
-                item.setAttribute("data-state", "off")
+        for item in self.items():
+            if item.control is not selected:
+                item.set_pressed(False)
+
+    def items(self) -> HTMLCollection[Toggle]:
+        return cast(HTMLCollection[Toggle], self.children)
+
+    def keydown(self, event: KeyboardEvent):
+        controls = [item.control for item in self.items() if not item.control.disabled]
+        control = keyboard_destination(event.key, cast(Element, event.target), controls,
+                                       horizontal=self.getAttribute("data-orientation") == "horizontal")
+        if control is not None:
+            event.preventDefault()
+            control.focus()

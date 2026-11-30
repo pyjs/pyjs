@@ -15,6 +15,7 @@ from pyjs.web.ui.navigation_menu import (
     NavigationMenuTrigger,
 )
 from pyjs.web.ui.tabs import Tab, TabGroup
+from pyjs.web.ui.toggle import Toggle, ToggleGroup
 from tests.web.ui.serve import write_page
 
 
@@ -77,6 +78,9 @@ def collection_page():
             NavigationMenuLink("#reference", "Reference"))),
         Menubar(MenubarMenu("File", MenubarItem("new", "New")),
                 MenubarMenu("Edit", MenubarItem("undo", "Undo"))),
+        Toggle("Preview"),
+        ToggleGroup(Toggle("Left", value="left", pressed=True),
+                    Toggle("Right", value="right")),
     )
 
 
@@ -115,6 +119,17 @@ def test_rendered_collections_hydrate_with_working_keyboard_and_disclosure(tmp_p
             await page.press('Escape')
             assert await page.evaluate("document.activeElement.textContent === 'File'")
             assert await page.attribute('[data-slot=menubar-trigger]', 'tabindex') == '0'
+            standalone = 'pyjs-toggle > button:not([data-value])'
+            await page.pointer_click(standalone)
+            assert await page.attribute(standalone, 'aria-pressed') == 'true'
+            right = 'button[data-value=right]'
+            left = 'button[data-value=left]'
+            await page.pointer_click(right)
+            assert await page.attribute(right, 'aria-pressed') == 'true'
+            assert await page.attribute(left, 'aria-pressed') == 'false'
+            await page.press('ArrowLeft')
+            assert await page.evaluate("document.activeElement.matches('button[data-value=left]')")
+            assert await page.attribute(right, 'aria-pressed') == 'true'
             assert not page.exceptions, page.exceptions
 
     asyncio.run(scenario())

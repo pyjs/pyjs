@@ -11,6 +11,9 @@
 - Nested tab groups retain independent selections. Arrow keys move between
   menu-bar triggers and between open menus. Escape closes a navigation
   disclosure and restores focus to its trigger.
+- Toggle exposes its native button as `.control` and supports clicks after
+  server rendering. Arrow keys move focus among enabled buttons in a
+  ToggleGroup without changing which buttons are pressed.
 
 - Android browser tests restart Chrome within their dedicated, leased AVD
   while retaining its profile. Keyboard waits can include settled page
