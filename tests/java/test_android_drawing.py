@@ -87,6 +87,7 @@ def test_drawing_surface_matches_installed_android_sdk():
         pytest.skip("Android API 35 is not installed")
     expected = {
         "android/graphics/Canvas": {
+            ("clipRect", "(FFFF)Z"), ("drawPath", "(Landroid/graphics/Path;Landroid/graphics/Paint;)V"),
             ("save", "()I"), ("restoreToCount", "(I)V"), ("translate", "(FF)V"),
             ("scale", "(FF)V"), ("drawColor", "(I)V"),
             ("drawLine", "(FFFFLandroid/graphics/Paint;)V"),
@@ -95,6 +96,8 @@ def test_drawing_surface_matches_installed_android_sdk():
             ("drawRoundRect", "(FFFFFFLandroid/graphics/Paint;)V"),
             ("drawText", "(Ljava/lang/String;FFLandroid/graphics/Paint;)V"),
         },
+        "android/graphics/Path": {("<init>", "()V"), ("moveTo", "(FF)V"),
+                                  ("lineTo", "(FF)V"), ("close", "()V")},
         "android/graphics/Paint": {
             ("<init>", "(I)V"), ("setColor", "(I)V"), ("setTextSize", "(F)V"),
             ("setStrokeWidth", "(F)V"), ("setStyle", "(Landroid/graphics/Paint$Style;)V"),
@@ -109,6 +112,7 @@ def test_drawing_surface_matches_installed_android_sdk():
             ("<init>", "(Landroid/content/res/ColorStateList;Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;)V"),
         },
         "android/view/View": {
+            ("onDetachedFromWindow", "()V"),
             ("getBackground", "()Landroid/graphics/drawable/Drawable;"),
             ("layout", "(IIII)V"),
             ("invalidate", "()V"), ("onDraw", "(Landroid/graphics/Canvas;)V"),
