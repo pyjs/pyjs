@@ -131,12 +131,13 @@ class ChoiceField(Widget):
         self.addEventListener("click", self.label_clicked)
         self.list.addEventListener("click", self.item_clicked)
         self.formDisabledCallback(self.matches(":disabled"))
-        self._sync_selection()
-        # History can restore keys before hydration. Render those changes, but
-        # leave an ordinary input's pre-hydration search draft alone.
-        if self.hasAttribute("data-restore-pending"):
+        # History can restore the form before hydration has bound the options.
+        restored = self.getAttribute("data-restore-pending")
+        if restored is None:
+            self._sync_selection()
+        else:
             self.removeAttribute("data-restore-pending")
-            self.render_value()
+            self._restore_values(restored)
 
     def _read_items(self, rows: list[HTMLElement] | None = None):
         if rows is None:
@@ -228,7 +229,10 @@ class ChoiceField(Widget):
 
     def formResetCallback(self):
         self.close()
-        values: list[str] = JSON.parse(self.getAttribute("data-default-values") or "[]")
+        self._restore_values(self.getAttribute("data-default-values") or "[]")
+
+    def _restore_values(self, state: str):
+        values: list[str] = JSON.parse(state)
         self.selection.set(values)
         self.selection.retain([item.getAttribute("data-value") or ""
                                for item in self.navigation.items])
@@ -246,11 +250,9 @@ class ChoiceField(Widget):
 
     def formStateRestoreCallback(self, state: str, mode: str):
         if self._initialized:
-            values: list[str] = JSON.parse(state)
-            self.set_values(values)
+            self._restore_values(state)
         else:
-            self.setAttribute("data-values", state)
-            self.setAttribute("data-restore-pending", "")
+            self.setAttribute("data-restore-pending", state)
 
     def open(self):
         if self.is_open or self.control.hasAttribute("disabled"):

@@ -44,9 +44,11 @@ def picker_page():
 def form_page():
     return form(
         Select(ChoiceItem("key,one", "One"), label="Single", name="single", value="key,one"),
-        Combobox(ChoiceItem("key,two", "Two"), label="Search", name="search", value="key,two"),
+        Combobox(ChoiceItem("key,two", "Two"), ChoiceItem("other", "Other"),
+                 label="Search", name="search", value="key,two"),
         MultiCombobox(ChoiceItem("a", "A"), ChoiceItem("b,c", "B"), label="Many",
                       name="many", values=["a", "b,c"]),
+        button({"type": "submit"}, "Save"),
     )
 
 
@@ -103,27 +105,49 @@ def test_form_hydration_preserves_submission_and_uncommitted_search(tmp_path):
 
     async def scenario():
         async with Browser() as browser:
-            page = await browser.new_page(path.as_uri())
-            form_values = 'Array.from(new FormData(document.querySelector("form")).entries())'
+            field = '[name=search] input'
+            save = 'button[type=submit]'
+            values = 'Array.from(new FormData(document.querySelector("form")).entries())'
             expected = [["single", "key,one"], ["search", "key,two"],
                         ["many", "a"], ["many", "b,c"]]
-            assert await page.evaluate(form_values) == expected
-            await page.evaluate('document.querySelector("[name=search] input").value = "Draft"')
-            await page.evaluate(source)
-            await page.wait_for('document.querySelector("multi-combobox")._initialized',
-                                "form hydration")
-            assert await page.evaluate(form_values) == expected
-            assert await page.evaluate(
-                'document.querySelector("[name=search] input").value') == "Draft"
-            assert await page.evaluate('document.querySelectorAll("input[type=hidden]:enabled").length') == 0
-            await page.evaluate('document.querySelector("[name=search] input").focus()')
-            await page.press("Tab")
-            assert await page.evaluate('document.querySelector("[name=search] input").value') == "Two"
-            await page.evaluate('document.querySelector("form").reset()')
-            assert await page.evaluate(
-                'document.querySelector("[name=search] input").value') == "Two"
-            assert await page.evaluate(form_values) == expected
-            assert not page.exceptions, page.exceptions
+            page = await browser.new_page()
+            for action in ("save", "enter", "tab", "leave-before-hydration"):
+                await page.navigate(path.as_uri() + "?" + action)
+                assert await page.evaluate(values) == expected
+                await page.pointer_click(field)
+                await page.press("a", ctrl=True)
+                await page.insert_text("Other")
+                if action == "leave-before-hydration":
+                    await page.evaluate('document.querySelector("button[type=submit]").focus()')
+                await page.evaluate(source)
+                await page.wait_for('document.querySelector("multi-combobox")._initialized',
+                                    "form hydration")
+                assert await page.evaluate(values) == expected
+                assert await page.evaluate('document.querySelectorAll("input[type=hidden]:enabled").length') == 0
+                label = 'document.querySelector("[name=search] input").value'
+                if action == "leave-before-hydration":
+                    assert await page.evaluate(label) == "Two"
+                else:
+                    assert await page.evaluate(label) == "Other"
+                await page.evaluate('''document.querySelector("form").onsubmit = event => {
+                    event.preventDefault();
+                    window.saved = [document.querySelector("[name=search] input").value,
+                                    new FormData(event.target).get("search")];
+                }''')
+                if action == "enter":
+                    await page.press("Enter")
+                    assert await page.evaluate("window.saved === undefined")
+                    assert await page.evaluate(values) == [expected[0], ["search", "other"], *expected[2:]]
+                elif action == "tab":
+                    await page.press("Tab")
+                    assert await page.evaluate(label) == "Two"
+                await page.pointer_click(save)
+                assert await page.evaluate("window.saved") == (
+                    ["Other", "other"] if action == "enter" else ["Two", "key,two"]), action
+                await page.evaluate('document.querySelector("form").reset()')
+                assert await page.evaluate(label) == "Two"
+                assert await page.evaluate(values) == expected
+                assert not page.exceptions, page.exceptions
 
     asyncio.run(scenario())
 
@@ -142,7 +166,7 @@ def test_removed_choices_release_global_listeners_and_detached_trees(tmp_path):
                     const fixture = importModule('tests.web.ui.test_picker_composition').form_page;
                     for (let i = 0; i < 10; i++) {
                         const owner = fixture(); document.body.append(owner);
-                        for (const field of owner.children) {
+                        for (const field of owner.querySelectorAll('[data-values]')) {
                             fields.push(new WeakRef(field));
                             field.control.click();
                         }
@@ -193,9 +217,14 @@ def history_page():
 
 def test_browser_history_restores_custom_and_ordinary_fields_after_hydration(tmp_path):
     source, css = bundle(history_page, include_main=True, call_main=False)
+    # Chromium may reuse the original response on history traversal. Vary the
+    # available options before upgrade to model a catalog change on return.
+    prepare = """window.documentToken = Math.random();
+        if (sessionStorage.removed) {
+            document.querySelectorAll('[data-value="two,comma"]').forEach(row => row.remove());
+        }"""
     (tmp_path / 'index.html').write_text('<!doctype html><style>' + css + '</style>' +
-        render_html(history_page()) + '<script>window.documentToken = Math.random();</script>' +
-        '<script>' + source + '</script>')
+        render_html(history_page()) + '<script>' + prepare + '</script><script>' + source + '</script>')
     (tmp_path / 'away.html').write_text('<!doctype html><p>Away</p>')
 
     async def scenario(origin):
@@ -216,22 +245,33 @@ def test_browser_history_restores_custom_and_ordinary_fields_after_hydration(tmp
                         ['project', 'two,comma'],
                         ['many', 'one'], ['many', 'two,comma']]
             assert await page.evaluate(values) == expected
-            await page.pointer_click('a')
-            await page.wait_for('location.pathname === "/away.html" && document.readyState === "complete"', 'away')
-            await page.evaluate('history.back()')
-            await page.wait_for('location.pathname === "/" && document.readyState === "complete" && '
-                                'document.querySelector("restored-choice")?._initialized', 'restored page')
-            await page.wait_for_frames()
-            assert await page.evaluate('documentToken') != token
-            assert await page.attribute('restored-choice', 'data-restored') == 'restore'
-            assert await page.evaluate(values) == expected
-            assert await page.evaluate(
-                'document.querySelector("pyjs-select").display.textContent') == 'Two'
-            assert await page.evaluate(
-                'document.querySelector("restored-choice").input.value') == 'Two'
-            assert await page.evaluate('''Array.from(document.querySelectorAll(
-                'multi-combobox [data-slot=combobox-chip]')).map(
-                    chip => chip.firstChild.textContent)''') == ['One', 'Two']
+            loaded = asyncio.Event()
+            page.session.listen("Page.loadEventFired", lambda event: loaded.set())
+            for removed in (False, True):
+                loaded.clear()
+                await page.pointer_click('a')
+                await asyncio.wait_for(loaded.wait(), 10)
+                assert await page.evaluate('location.pathname') == '/away.html'
+                if removed:
+                    await page.evaluate('sessionStorage.removed = "yes"')
+                loaded.clear()
+                await page.evaluate('history.back()')
+                await asyncio.wait_for(loaded.wait(), 10)
+                await page.wait_for('document.querySelector("restored-choice")?._initialized', 'restored page')
+                await page.wait_for_frames()
+                assert await page.evaluate('documentToken') != token
+                assert await page.attribute('restored-choice', 'data-restored') == 'restore'
+                assert await page.evaluate('document.querySelector(\'[data-value="two,comma"]\') === null') == removed
+                assert await page.evaluate(values) == (
+                    [['native', 'Edited ordinary input'], ['many', 'one']] if removed else expected)
+                assert await page.evaluate(
+                    'document.querySelector("restored-choice").input.value') == ('' if removed else 'Two')
+                assert await page.evaluate('''Array.from(document.querySelectorAll(
+                    'multi-combobox [data-slot=combobox-chip]')).map(
+                        chip => chip.firstChild.textContent)''') == (['One'] if removed else ['One', 'Two'])
+                assert await page.evaluate('document.querySelector("pyjs-select").display.textContent') == (
+                    'Select an option' if removed else 'Two')
+                token = await page.evaluate('documentToken')
             assert not page.exceptions, page.exceptions
     with serve_directory(tmp_path) as origin:
         asyncio.run(scenario(origin))

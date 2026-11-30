@@ -51,6 +51,14 @@ class Combobox(ChoiceField):
         self.input.addEventListener("input", self.on_input)
         self.trigger.addEventListener("click", self.toggle)
         self.clear.addEventListener("click", self.clear_clicked)
+        # Typing before upgrade never fired our input listener. Resume an active
+        # search, or reconcile the label if the user already left the field.
+        if not self.multiple and self.input.value != (self.input.getAttribute("value") or ""):
+            if document.activeElement is self.input:
+                self._editing = True
+                self.open()
+            else:
+                self.render_value()
 
     def render_value(self):
         self._editing = False
