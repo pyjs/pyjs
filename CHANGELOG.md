@@ -14,6 +14,8 @@
 - Toggle exposes its native button as `.control` and supports clicks after
   server rendering. Arrow keys move focus among enabled buttons in a
   ToggleGroup without changing which buttons are pressed.
+- DatePicker displays the selected day after server rendering. Selecting
+  a day closes the popup and returns focus to its trigger.
 
 - Android browser tests restart Chrome within their dedicated, leased AVD
   while retaining its profile. Keyboard waits can include settled page

@@ -6,8 +6,10 @@ from pyjs import js
 from pyjs.testing.choices import ChoiceOption, ChoiceView
 from pyjs.tooling.browser import Browser
 from pyjs.web.domx import div
+from pyjs.web.ui.calendar import Calendar
 from pyjs.web.ui.choice import ChoiceItem
 from pyjs.web.ui.combobox import Combobox
+from pyjs.web.ui.date_picker import DatePicker
 from pyjs.web.ui.dropdown_menu import (
     DropdownMenu,
     DropdownMenuContent,
@@ -44,7 +46,8 @@ def nested_overlay_page():
     picker_hint.setAttribute("data-test", "picker-hint")
     picker.set_status(picker_hint)
     parent = Popover(PopoverTrigger("Settings"), PopoverContent(
-        picker, child, hint, label="Settings"))
+        picker, child, hint, DatePicker(Calendar("August", 2026, selected_day=21)),
+        label="Settings"))
     parent.setAttribute("data-test", "parent")
     return div(parent)
 
@@ -56,7 +59,7 @@ def nested_document(tmp_path_factory):
 
 
 @pytest.mark.parametrize("case", ["selection", "child-close", "child-escape", "picker-escape", "hint-escape",
-                                 "picker-hint-escape"])
+                                 "picker-hint-escape", "calendar-selection"])
 def test_nested_popups_keep_the_parent_open_after_child_interaction(nested_document, case):
     async def escape(page):
         await page.press("Escape")
@@ -67,7 +70,17 @@ def test_nested_popups_keep_the_parent_open_after_child_interaction(nested_docum
             page = await browser.new_page(nested_document.as_uri())
             await page.wait_for('document.querySelector("[data-test=parent]")._initialized', "hydration")
             await page.pointer_click('[data-test=parent] > [data-slot=popover-trigger]')
-            if case.startswith("child"):
+            if case == "calendar-selection":
+                trigger = 'date-picker > [data-slot=popover-trigger]'
+                assert await page.text(trigger) == "21"
+                await page.pointer_click(trigger)
+                await page.pointer_click('[data-slot=calendar-caption]')
+                assert await page.attribute(trigger, 'aria-expanded') == 'true'
+                await page.pointer_click('[data-day="24"]')
+                assert await page.text(trigger) == "24"
+                assert await page.attribute(trigger, 'aria-expanded') == 'false'
+                assert await page.evaluate("document.activeElement.closest('date-picker') !== null")
+            elif case.startswith("child"):
                 await page.pointer_click('[data-test=child] > [data-slot=popover-trigger]')
                 if case == "child-close":
                     await page.pointer_click('[data-slot=popover-close]')

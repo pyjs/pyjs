@@ -114,13 +114,14 @@ class Calendar(Widget):
         self.setAttribute("data-selected-day", day)
 
     def on_select(self, callback: callable):
-        self.addEventListener("click", callback)
+        self.addEventListener("calendar-select", callback)
 
     def day_clicked(self, event: Event):
         target = cast(Element, event.target)
         day_button = target.closest("[data-slot=calendar-day]")
-        if day_button is None:
+        if day_button is None or day_button.hasAttribute("disabled"):
             return
         value = day_button.getAttribute("data-day")
         if value is not None:
             self.select_day(value)
+            self.dispatchEvent(Event("calendar-select", bubbles=True))
