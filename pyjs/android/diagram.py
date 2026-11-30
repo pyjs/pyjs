@@ -166,6 +166,7 @@ class DiagramView(View):
         if action == MotionEvent.ACTION_DOWN:
             if self.tracking:
                 self.end_gesture()
+            self.before_interaction()
             self.tracking = True
         elif not self.tracking:
             return False
@@ -180,7 +181,6 @@ class DiagramView(View):
         if self.scale_detector.isInProgress():
             return True
         if action == MotionEvent.ACTION_DOWN:
-            self.before_interaction()
             self.pointer = int(event.getPointerId(0))
             self.intercept(True)
             self.state.begin(float(event.getX()) / self.density, float(event.getY()) / self.density)

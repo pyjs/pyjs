@@ -37,6 +37,23 @@ class MoveDecision(ViewAssertion):
         assert touch(view, MotionEvent.ACTION_UP, x + 40.0, y, down, 80)
         assert abs(view.state.graph.nodes[0].x - node.x - 40.0) < 0.01
         assert len(view.state.undo_stack) == 1
+        assert not view.tracking and not view.state.active
+
+
+class RebindingCanvas(DiagramView):
+    def before_interaction(self) -> None:
+        self.configure(DiagramEditor(self.state.graph))
+
+
+class RebindOnDown(ViewAssertion):
+    def check(self, view: View | None, error: NoMatchingViewException | None) -> None:
+        assert error is None and isinstance(view, DiagramView)
+        canvas = RebindingCanvas(view.getContext())
+        previous = DiagramEditor(view.state.graph)
+        canvas.configure(previous)
+        MoveDecision().check(canvas, None)
+        assert canvas.state is not previous
+        assert not previous.active and not previous.undo_stack
 
 
 class InterruptedDrag(ViewAssertion):
@@ -83,3 +100,8 @@ def test_native_decision_tree_move_undo_redo_and_recreation() -> None:
     by_id(i32(701)).check(DecisionPosition(136.0))
     recreate()
     by_id(i32(701)).check(DecisionPosition(136.0))
+
+
+def test_refreshing_editor_before_touch_still_drags_the_current_node() -> None:
+    launch(DiagramActivity)
+    by_id(i32(701)).check(RebindOnDown())
