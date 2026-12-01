@@ -58,7 +58,7 @@ def test_native_select_retains_its_control_through_hydration(tmp_path):
         page_path = write_page(tmp_path / "region.html", native_region_form)
         async with Browser() as browser:
             page = await browser.new_page(page_path.as_uri())
-            await page.wait_for("document.querySelector('native-region-field')._initialized",
+            await page.wait_for("document.querySelector('native-region-field')?._initialized",
                                 "native field hydration")
             value = "new FormData(document.querySelector('form')).get('region')"
             assert await page.evaluate(value) == "east"

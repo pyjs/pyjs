@@ -68,7 +68,7 @@ def test_nested_popups_keep_the_parent_open_after_child_interaction(nested_docum
     async def scenario():
         async with Browser() as browser:
             page = await browser.new_page(nested_document.as_uri())
-            await page.wait_for('document.querySelector("[data-test=parent]")._initialized', "hydration")
+            await page.wait_for('document.querySelector("[data-test=parent]")?._initialized', "hydration")
             await page.pointer_click('[data-test=parent] > [data-slot=popover-trigger]')
             if case == "calendar-selection":
                 trigger = 'date-picker > [data-slot=popover-trigger]'

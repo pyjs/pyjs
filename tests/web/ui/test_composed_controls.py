@@ -130,6 +130,7 @@ def test_remote_search_keeps_focus_inside_a_shadow_root(tmp_path):
     async def scenario():
         async with Browser() as browser:
             page = await browser.new_page(path.as_uri())
+            await page.wait_for_selector('cached-search [role=combobox]')
             assert not await page.evaluate("Boolean(customElements.get('cached-search'))")
             await page.evaluate("""(() => {
                 window.picker = document.querySelector('cached-search');
