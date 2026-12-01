@@ -1,13 +1,19 @@
+import base64
+import hashlib
 import io
 import json
 import shutil
 import subprocess
 import tarfile
+from http.client import HTTPResponse
+from unittest.mock import Mock
+from urllib.error import HTTPError
+from urllib.request import Request
 
 import pytest
 import yaml
 
-from npm.scripts import release
+from npm.scripts import release, verify_registry
 from npm.scripts.generate_packages import NPM_ROOT, TARGETS, write_runtime_package
 from npm.scripts.release import (
     launcher_version,
@@ -269,7 +275,15 @@ def test_public_workflow_builds_and_gates_every_runtime():
         f"npm-{target}": TARGETS[target].package_name for target in builds}
     assert "validate" in jobs["publish-launcher"]["needs"]
     assert "validate-native" in jobs["publish-launcher"]["needs"]
-    assert "publish-runtimes" in jobs["publish-launcher"]["needs"]
+    verify = jobs["verify-runtimes"]
+    assert verify["needs"] == "publish-runtimes"
+    assert verify["strategy"]["matrix"] == publication["strategy"]["matrix"]
+    assert "verify-runtimes" in jobs["publish-launcher"]["needs"]
+    assert jobs["verify-launcher"]["needs"] == "publish-launcher"
+    assert verify["uses"] == jobs["verify-launcher"]["uses"] == "./.github/workflows/verify-npm.yml"
+    verifier = yaml.safe_load((workflows / "verify-npm.yml").read_text())
+    assert verifier["permissions"] == {"contents": "read"}
+    assert "environment" not in verifier["jobs"]["verify"]
     assert jobs["build-single"]["needs"] == "preflight"
     assert jobs["build-single"]["with"]["include-launcher"] is True
     assert jobs["publish-runtimes"]["if"] == "github.event_name == 'push'"
@@ -277,6 +291,71 @@ def test_public_workflow_builds_and_gates_every_runtime():
     for name in ("publish-runtimes", "publish-launcher"):
         assert jobs[name]["environment"] == "npm"
         assert jobs[name]["permissions"] == {"contents": "read", "id-token": "write"}
+
+
+@pytest.mark.parametrize("case", [
+    "propagation", "not-indexed", "interrupted", "wrong-integrity", "wrong-bytes", "missing", "forbidden",
+])
+def test_registry_checks_public_metadata_and_tarball(tmp_path, monkeypatch, case):
+    name = "@pyjsdev/cli-linux-arm64"
+    version = "1.2.3"
+    archive = tmp_path / "local.tgz"
+    write_package(archive, name, version)
+    blob = archive.read_bytes()
+    digest = base64.b64encode(hashlib.sha512(blob).digest()).decode()
+    root = f"https://registry.npmjs.org/{name}"
+    metadata_url = "https://registry.npmjs.org/@pyjsdev%2fcli-linux-arm64"
+    tarball = f"{root}/-/cli-linux-arm64-{version}.tgz"
+    metadata = {
+        "name": name, "version": version, "dist": {
+            "tarball": tarball,
+            "integrity": "sha512-" + ("incorrect" if case == "wrong-integrity" else digest),
+        },
+    }
+    requests = []
+
+    def get(url, *, timeout):
+        if isinstance(url, Request):
+            assert url.get_header("Accept").startswith("application/vnd.npm.install-v1+json")
+            url = url.full_url
+        requests.append(url)
+        if (case in ("missing", "forbidden")
+                or case == "propagation" and len(requests) in (1, 3)):
+            raise HTTPError(url, 403 if case == "forbidden" else 404, "unavailable", {}, None)
+        versions = {} if case == "not-indexed" and len(requests) == 1 else {version: metadata}
+        body = {metadata_url: json.dumps({"versions": versions}).encode(),
+                tarball: b"other" if case == "wrong-bytes" else blob}[url]
+        header = f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+        if case == "interrupted" and requests == [metadata_url, tarball]:
+            body = body[:len(body) // 2]
+        socket = Mock()
+        socket.makefile.return_value = io.BytesIO(header + body)
+        response = HTTPResponse(socket)
+        response.begin()
+        return response
+
+    monkeypatch.setattr(verify_registry, "urlopen", get)
+    if case == "propagation":
+        verify_registry.verify_registry(archive, attempts=3, interval=0)
+        assert requests == [metadata_url, metadata_url, tarball, metadata_url, tarball]
+    elif case == "interrupted":
+        verify_registry.verify_registry(archive, attempts=2, interval=0)
+        assert requests == [metadata_url, tarball] * 2
+    elif case == "not-indexed":
+        verify_registry.verify_registry(archive, attempts=2, interval=0)
+        assert requests == [metadata_url, metadata_url, tarball]
+    elif case == "missing":
+        with pytest.raises(RuntimeError, match="verification exhausted"):
+            verify_registry.verify_registry(archive, attempts=3, interval=0)
+        assert requests == [metadata_url] * 3
+    elif case == "forbidden":
+        with pytest.raises(HTTPError, match="403"):
+            verify_registry.verify_registry(archive, attempts=3, interval=0)
+        assert requests == [metadata_url]
+    else:
+        with pytest.raises(ValueError, match="metadata differs|checksum mismatch"):
+            verify_registry.verify_registry(archive, attempts=3, interval=0)
+        assert requests == ([metadata_url] if case == "wrong-integrity" else [metadata_url, tarball])
 
 
 def test_shared_runtime_build_checks_python_packages_and_can_avoid_pr_archives():
@@ -294,7 +373,7 @@ def test_shared_runtime_build_checks_python_packages_and_can_avoid_pr_archives()
 
 
 @pytest.mark.parametrize("include_launcher", [False, True])
-def test_arm64_artifact_verifies_checksum(tmp_path, include_launcher):
+def test_arm64_artifact_verifies_checksum(tmp_path, include_launcher, monkeypatch, capsys):
     packages = tmp_path / "packages"
     packages.mkdir()
     target = TARGETS["linux-arm64"]
@@ -331,6 +410,10 @@ def test_arm64_artifact_verifies_checksum(tmp_path, include_launcher):
     }
     assert (destination / "cli.tgz").exists() is include_launcher
     assert verified_archive(destination, target.package_name) == destination / "runtime.tgz"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["release.py", "archive", "artifact", target.package_name])
+    release.main()
+    assert capsys.readouterr().out == str(destination / "runtime.tgz") + "\n"
     (destination / "runtime.tgz").write_bytes(b"corrupt")
     with pytest.raises(RuntimeError, match="Checksum failed for runtime.tgz"):
         verified_archive(destination, target.package_name)
