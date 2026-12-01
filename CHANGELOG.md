@@ -4,7 +4,8 @@
 
 - A tooltip can describe an existing interactive control. Pass the control
   as its first argument and use `anchor=` for a button inside a composite
-  widget. After mounting, `tooltip.anchor` is the native element.
+  widget. After mounting, `tooltip.anchor` is the native element. Its
+  accessible description remains available when the tooltip closes.
 - Popup links inside a navigation layout use its client-side navigation.
   A modal dialog still owns popups opened inside it.
 - Subclass `RemoteCombobox` and implement `load_options(query, signal)` for

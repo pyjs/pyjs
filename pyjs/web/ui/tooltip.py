@@ -107,6 +107,8 @@ class Tooltip(Widget):
         document.removeEventListener("keydown", self)
         self.is_open = False
         self.content.close()
+        # A hidden description still has to be in the tree for aria-describedby.
+        self.append(self.content)
         self.setAttribute("data-state", "closed")
 
     def mouse_entered(self, event: Event):

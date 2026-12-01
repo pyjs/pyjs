@@ -230,9 +230,12 @@ class FloatingPanel(Widget):
     def close(self):
         if self.getAttribute("data-state") == "open":
             self.hidePopover()
-            self.disconnected()
         self.style.display = "none"
+        # Removing the portal notifies its owner, which may reattach it at home.
         self.remove()
+        if not self.isConnected and self.getAttribute("data-state") == "open":
+            # A failed open in a detached tree has no disconnect callback.
+            self.disconnected()
 
 
 _open_panels: JS[list[FloatingPanel]] = []

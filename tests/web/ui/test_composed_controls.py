@@ -167,6 +167,11 @@ def test_remote_search_keeps_focus_inside_a_shadow_root(tmp_path):
 def test_shared_tooltip_buttons_after_hydration(tmp_path):
     path = write_page(tmp_path / "details.html", described_pair)
 
+    async def accessible_buttons(page):
+        tree = await page.session.send("Accessibility.getFullAXTree")
+        return [(node["name"]["value"], node.get("description", {}).get("value"))
+                for node in tree["nodes"] if node.get("role", {}).get("value") == "button"]
+
     async def scenario():
         async with Browser() as browser:
             page = await browser.new_page(path.as_uri())
@@ -182,6 +187,7 @@ def test_shared_tooltip_buttons_after_hydration(tmp_path):
             await page.press("Enter")
             await page.wait_for_selector('button[aria-expanded=true]:focus')
             assert await page.evaluate("document.querySelector('[role=tooltip]:popover-open') === null")
+            assert await accessible_buttons(page) == [("Details", "Show details")] * 2
             assert await page.evaluate("document.querySelector('[role=dialog]:popover-open')"
                                        ".parentElement.hasAttribute('data-popup-container')")
             await page.press("Escape")
@@ -195,6 +201,11 @@ def test_shared_tooltip_buttons_after_hydration(tmp_path):
             await page.wait_for_selector('[role=tooltip]:popover-open')
             await page.session.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 900, "y": 400})
             await page.wait_for("!document.querySelector('[role=tooltip]:popover-open')", "pointer left")
+            await page.evaluate("document.querySelector('button').focus()")
+            await page.wait_for_selector('[role=tooltip]:popover-open')
+            await page.evaluate("document.querySelector('[role=tooltip]:popover-open').hidePopover()")
+            await page.wait_for("document.querySelector('pyjs-tooltip').is_open === false", "native dismissal")
+            assert await accessible_buttons(page) == [("Details", "Show details")] * 2
             assert not page.exceptions
     asyncio.run(scenario())
 
