@@ -8,6 +8,7 @@ import tarfile
 from http.client import HTTPResponse
 from unittest.mock import Mock
 from urllib.error import HTTPError
+from urllib.request import Request
 
 import pytest
 import yaml
@@ -293,7 +294,7 @@ def test_public_workflow_builds_and_gates_every_runtime():
 
 
 @pytest.mark.parametrize("case", [
-    "propagation", "interrupted", "wrong-integrity", "wrong-bytes", "missing", "forbidden",
+    "propagation", "not-indexed", "interrupted", "wrong-integrity", "wrong-bytes", "missing", "forbidden",
 ])
 def test_registry_checks_public_metadata_and_tarball(tmp_path, monkeypatch, case):
     name = "@pyjsdev/cli-linux-arm64"
@@ -303,22 +304,27 @@ def test_registry_checks_public_metadata_and_tarball(tmp_path, monkeypatch, case
     blob = archive.read_bytes()
     digest = base64.b64encode(hashlib.sha512(blob).digest()).decode()
     root = f"https://registry.npmjs.org/{name}"
-    metadata_url = f"{root}/{version}"
+    metadata_url = "https://registry.npmjs.org/@pyjsdev%2fcli-linux-arm64"
     tarball = f"{root}/-/cli-linux-arm64-{version}.tgz"
-    metadata = json.dumps({
+    metadata = {
         "name": name, "version": version, "dist": {
             "tarball": tarball,
             "integrity": "sha512-" + ("incorrect" if case == "wrong-integrity" else digest),
         },
-    }).encode()
+    }
     requests = []
 
     def get(url, *, timeout):
+        if isinstance(url, Request):
+            assert url.get_header("Accept").startswith("application/vnd.npm.install-v1+json")
+            url = url.full_url
         requests.append(url)
         if (case in ("missing", "forbidden")
                 or case == "propagation" and len(requests) in (1, 3)):
             raise HTTPError(url, 403 if case == "forbidden" else 404, "unavailable", {}, None)
-        body = {metadata_url: metadata, tarball: b"other" if case == "wrong-bytes" else blob}[url]
+        versions = {} if case == "not-indexed" and len(requests) == 1 else {version: metadata}
+        body = {metadata_url: json.dumps({"versions": versions}).encode(),
+                tarball: b"other" if case == "wrong-bytes" else blob}[url]
         header = f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode()
         if case == "interrupted" and requests == [metadata_url, tarball]:
             body = body[:len(body) // 2]
@@ -335,6 +341,9 @@ def test_registry_checks_public_metadata_and_tarball(tmp_path, monkeypatch, case
     elif case == "interrupted":
         verify_registry.verify_registry(archive, attempts=2, interval=0)
         assert requests == [metadata_url, tarball] * 2
+    elif case == "not-indexed":
+        verify_registry.verify_registry(archive, attempts=2, interval=0)
+        assert requests == [metadata_url, metadata_url, tarball]
     elif case == "missing":
         with pytest.raises(RuntimeError, match="verification exhausted"):
             verify_registry.verify_registry(archive, attempts=3, interval=0)

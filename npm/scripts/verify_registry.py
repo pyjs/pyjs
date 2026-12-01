@@ -8,7 +8,7 @@ import time
 from http.client import IncompleteRead
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 if __package__:
     from .release import package_manifest, verified_archive
@@ -33,15 +33,21 @@ def verify_registry(archive: Path, *, attempts=40, interval=15):
     manifest = package_manifest(archive)
     package, version = manifest["name"], manifest["version"]
     label = f"{package}@{version}"
-    url = f"https://registry.npmjs.org/{package}"
-    tarball = f"{url}/-/{package.split('/')[-1]}-{version}.tgz"
+    registry = "https://registry.npmjs.org"
+    index = Request(f"{registry}/{package.replace('/', '%2f')}", headers={
+        "Accept": "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*",
+    })
+    tarball = f"{registry}/{package}/-/{package.split('/')[-1]}-{version}.tgz"
     with archive.open("rb") as source:
         digest = hashlib.file_digest(source, "sha512").digest()
     integrity = "sha512-" + base64.b64encode(digest).decode("ascii")
     for attempt in range(1, attempts + 1):
         try:
-            with urlopen(f"{url}/{version}", timeout=30) as source:
-                metadata = json.load(source)
+            with urlopen(index, timeout=30) as source:
+                versions = json.load(source)["versions"]
+            if version not in versions:
+                raise URLError(f"{label} is not in the npm install index yet")
+            metadata = versions[version]
             if (metadata["name"], metadata["version"], metadata["dist"]["integrity"],
                     metadata["dist"]["tarball"]) != (package, version, integrity, tarball):
                 raise ValueError(f"Registry metadata differs from the tested archive: {label}")
