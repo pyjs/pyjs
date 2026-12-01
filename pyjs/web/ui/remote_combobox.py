@@ -93,12 +93,9 @@ class RemoteCombobox(Combobox):
                 rows.append(item)
         self.replace_items(*rows)
 
-    def filter_items(self):
+    def _filter_options(self, query: str) -> int:
         # The source may match aliases or rank by relevance, even with no label match.
-        count = sum(1 for item in self.navigation.items if not item.hasAttribute("hidden"))
-        self.status.toggleAttribute("hidden", count > 0 and not self.status.hasAttribute("data-message"))
-        if self.is_open:
-            self.highlight(0)
+        return sum(1 for item in self.navigation.items if not item.hasAttribute("hidden"))
 
     def choose(self, item: Element):
         if not self.status.hasAttribute("data-message"):
