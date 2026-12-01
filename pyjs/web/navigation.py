@@ -57,6 +57,7 @@ class PageOutlet(CustomElement):
 class NavigationLayout(CustomElement):
     def __init__(self, content: Element, layout_id: str = "main"):
         super().__init__()
+        self.setAttribute("data-popup-container", "")
         self.outlet = ref(PageOutlet(content, layout_id))
         self.controller: AbortController | None = None
 

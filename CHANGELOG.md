@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A tooltip can describe an existing interactive control. Pass the control
+  as its first argument and use `anchor=` for a button inside a composite
+  widget. After mounting, `tooltip.anchor` is the native element.
+- Popup links inside a navigation layout use its client-side navigation.
+  A modal dialog still owns popups opened inside it.
+- Subclass `RemoteCombobox` and implement `load_options(query, signal)` for
+  asynchronous suggestions. The control waits for committed input and
+  discards superseded requests. Plain comboboxes keep local filtering.
+- Code-split JavaScript pages can extend a class from an earlier bundle of
+  the same Python module.
+
 - Select, Combobox and MultiCombobox accept labelled `ChoiceItem` options.
   Pass `name` to submit selected keys with a native form. Required fields,
   fieldset disabling, reset and browser history restoration work across all

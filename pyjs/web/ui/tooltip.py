@@ -1,7 +1,7 @@
 from pyjs import js
 from pyjs.ui.floating import FloatingPosition
-from pyjs.web.dom import document
-from pyjs.web.domx import ProxyElement, button, ref, tw
+from pyjs.web.dom import Element, document
+from pyjs.web.domx import ProxyElement, button, ref, require_element, tw
 from pyjs.web.events import Event, KeyboardEvent
 from pyjs.web.ui import Widget
 from pyjs.web.ui.floating import FloatingPanel
@@ -37,64 +37,55 @@ class TooltipContent(FloatingPanel):
 
 @js
 class Tooltip(Widget):
+    """Describe a control, optionally using a focusable anchor inside it."""
+
     def __init__(
         self,
-        trigger: TooltipTrigger,
+        trigger: Element | ProxyElement,
         content: TooltipContent,
         *,
+        anchor: Element | None = None,
         side: str = "top",
         align: str = "center",
         side_offset: int = 4,
     ):
         super().__init__()
-        self.trigger = ref(trigger)
         self.content = ref(content)
         self.setAttribute("data-side", side)
         self.setAttribute("data-align", align)
         self.setAttribute("data-side-offset", str(side_offset))
 
-        self.link_content()
-        self.trigger.element.addEventListener("mouseenter", self.mouse_entered)
-        self.trigger.element.addEventListener("mouseleave", self.mouse_left)
-        self.trigger.element.addEventListener("focus", self.focused)
-        self.trigger.element.addEventListener("blur", self.blurred)
-        self.trigger.element.addEventListener("click", self.clicked)
-        self.add(
-            tw("inline-block"),
-            {"data-slot": "tooltip", "data-state": "closed"},
-            self.trigger,
-            self.content,
-        )
-
-    def link_content(self):
-        # A server-assigned ref ID must survive for hydration to find content.
+        root = trigger.element if isinstance(trigger, ProxyElement) else trigger
+        target = root if anchor is None else anchor
+        if not root.contains(target):
+            raise ValueError("The tooltip anchor must belong to its control")
+        self.add(tw("inline-block"), {"data-slot": "tooltip", "data-state": "closed"},
+                 trigger, self.content)
         content_id = self.content.getAttribute("id")
         if content_id is None:
             content_id = self.content.get_component_id() + "-content"
             self.content.setAttribute("id", content_id)
-        described_by = self.trigger.getAttribute("aria-describedby")
-        if described_by is None:
-            self.trigger.setAttribute("aria-describedby", content_id)
-            return
-        ids = ""
-        for existing_id in described_by.split():
-            if existing_id != content_id:
-                duplicate = False
-                for added_id in ids.split():
-                    if added_id == existing_id:
-                        duplicate = True
-                if not duplicate:
-                    if ids != "":
-                        ids += " "
-                    ids += existing_id
-        if ids != "":
-            ids += " "
-        self.trigger.setAttribute("aria-describedby", ids + content_id)
+        ids: list[str] = []
+        for existing_id in (target.getAttribute("aria-describedby") or "").split():
+            if existing_id != content_id and existing_id not in ids:
+                ids.append(existing_id)
+        ids.append(content_id)
+        target.setAttribute("aria-describedby", " ".join(ids))
 
     def initialize(self):
+        # The same ARIA relationship locates the anchor after SSR without
+        # assigning a second hydration ID to another component's button.
+        content_id = self.content.getAttribute("id") or ""
+        self.anchor = require_element(self, '[aria-describedby~="' + content_id + '"]')
         self.is_open = False
         self.is_hovered = False
         self.has_focus = False
+        anchor = self.anchor
+        anchor.addEventListener("mouseenter", self.mouse_entered)
+        anchor.addEventListener("mouseleave", self.mouse_left)
+        anchor.addEventListener("focus", self.focused)
+        anchor.addEventListener("blur", self.blurred)
+        anchor.addEventListener("click", self.clicked)
 
     def handleEvent(self, event: KeyboardEvent):
         if event.key == "Escape" and self.content.accepts_key(event):
@@ -102,7 +93,7 @@ class Tooltip(Widget):
             self.close()
 
     def open(self) -> FloatingPosition:
-        position = self.content.open_from(self, self.trigger.element, on_close=self.close)
+        position = self.content.open_from(self, self.anchor, on_close=self.close)
         self.is_open = True
         self.setAttribute("data-state", "open")
         document.addEventListener("keydown", self)

@@ -121,7 +121,8 @@ class FloatingPanel(Widget):
         ensure_floating_styles()
         container = anchor.closest("dialog:modal")
         if container is None:
-            container = document.body
+            # A body's portal would bypass the layout's delegated link handler.
+            container = anchor.closest("[data-popup-container]") or document.body
         self.container = container
         container.append(self)
         self.style.display = "block"
