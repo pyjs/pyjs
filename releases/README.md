@@ -54,6 +54,17 @@ artifacts. It uploads Python distributions in dependency order, publishes npm
 runtimes before the launcher, and creates the GitHub release after both
 registries succeed. No publication job rebuilds a package.
 
+Read-only jobs verify each npm runtime before launcher publication. They check
+the exact version's metadata and download the tarball to compare its contents
+with the tested archive. Registry metadata can appear before the tarball is
+downloadable. Temporary failures are retried; a checksum mismatch stops the
+job immediately. The launcher check also installs into an empty project and
+executes the CLI. Python registry installation runs separately from upload.
+
+If only verification fails, rerun the failed verification job and its
+dependents on the original tag run. Do not restart successful upload jobs.
+Investigate a checksum mismatch before proceeding.
+
 Verify isolated registry installs and the GitHub assets against `SHA256SUMS`.
 The workflow checks Linux registry installs; verify the other npm hosts using
 their installation commands as part of release acceptance.

@@ -147,6 +147,16 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           packages-dir: python-dist/pyjs-extras
+
+  verify-python:
+    name: Verify published Python installation
+    needs: [preflight, publish-python]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.14"
+          cache: ''
       - name: Verify registry installation
         env:
           RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
@@ -166,7 +176,7 @@ jobs:
     needs: [validate, validate-native, assemble]
     strategy:
       fail-fast: false
-      matrix:
+      matrix: &runtimes
         include:
           - artifact: npm-linux-x64
             package: "@pyjsdev/cli-linux-x64"
@@ -213,6 +223,16 @@ jobs:
       - name: Publish runtime
         run: npm publish "${{ steps.archive.outputs.path }}" --access public
 
+  verify-runtimes:
+    needs: publish-runtimes
+    strategy:
+      fail-fast: false
+      matrix: *runtimes
+    uses: ./.github/workflows/verify-npm.yml
+    with:
+      artifact: ${{ matrix.artifact }}
+      package: ${{ matrix.package }}
+
   publish-launcher:
     name: Publish @pyjsdev/cli
     if: github.event_name == 'push'
@@ -220,7 +240,7 @@ jobs:
       - validate
       - validate-native
       - preflight
-      - publish-runtimes
+      - verify-runtimes
     runs-on: ubuntu-latest
     environment: npm
     permissions:
@@ -255,20 +275,18 @@ jobs:
           echo "path=$archive" >> "$GITHUB_OUTPUT"
       - name: Publish launcher
         run: npm publish "${{ steps.archive.outputs.path }}" --access public
-      - name: Verify published launcher
-        shell: bash
-        run: |
-          project=$(mktemp -d)
-          cd "$project"
-          npm init --yes >/dev/null
-          npm install --ignore-scripts --no-audit --no-fund \
-            "@pyjsdev/cli@${{ needs.preflight.outputs.version }}"
-          ./node_modules/.bin/pyjs --version
+
+  verify-launcher:
+    needs: publish-launcher
+    uses: ./.github/workflows/verify-npm.yml
+    with:
+      artifact: npm-linux-x64
+      package: "@pyjsdev/cli"
 
   github-release:
     name: Publish GitHub release
     if: github.event_name == 'push'
-    needs: [preflight, assemble, publish-python, publish-launcher]
+    needs: [preflight, assemble, verify-python, verify-launcher]
     runs-on: ubuntu-latest
     environment: release
     permissions:

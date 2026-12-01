@@ -1,13 +1,16 @@
+import base64
+import hashlib
 import io
 import json
 import shutil
 import subprocess
 import tarfile
+from urllib.error import HTTPError
 
 import pytest
 import yaml
 
-from npm.scripts import release
+from npm.scripts import release, verify_registry
 from npm.scripts.generate_packages import NPM_ROOT, TARGETS, write_runtime_package
 from npm.scripts.release import (
     launcher_version,
@@ -269,7 +272,15 @@ def test_public_workflow_builds_and_gates_every_runtime():
         f"npm-{target}": TARGETS[target].package_name for target in builds}
     assert "validate" in jobs["publish-launcher"]["needs"]
     assert "validate-native" in jobs["publish-launcher"]["needs"]
-    assert "publish-runtimes" in jobs["publish-launcher"]["needs"]
+    verify = jobs["verify-runtimes"]
+    assert verify["needs"] == "publish-runtimes"
+    assert verify["strategy"]["matrix"] == publication["strategy"]["matrix"]
+    assert "verify-runtimes" in jobs["publish-launcher"]["needs"]
+    assert jobs["verify-launcher"]["needs"] == "publish-launcher"
+    assert verify["uses"] == jobs["verify-launcher"]["uses"] == "./.github/workflows/verify-npm.yml"
+    verifier = yaml.safe_load((workflows / "verify-npm.yml").read_text())
+    assert verifier["permissions"] == {"contents": "read"}
+    assert "environment" not in verifier["jobs"]["verify"]
     assert jobs["build-single"]["needs"] == "preflight"
     assert jobs["build-single"]["with"]["include-launcher"] is True
     assert jobs["publish-runtimes"]["if"] == "github.event_name == 'push'"
@@ -277,6 +288,52 @@ def test_public_workflow_builds_and_gates_every_runtime():
     for name in ("publish-runtimes", "publish-launcher"):
         assert jobs[name]["environment"] == "npm"
         assert jobs[name]["permissions"] == {"contents": "read", "id-token": "write"}
+
+
+@pytest.mark.parametrize("case", [
+    "propagation", "wrong-integrity", "wrong-bytes", "missing", "forbidden",
+])
+def test_registry_checks_public_metadata_and_tarball(tmp_path, monkeypatch, case):
+    name = "@pyjsdev/cli-linux-arm64"
+    version = "1.2.3"
+    archive = tmp_path / "local.tgz"
+    write_package(archive, name, version)
+    blob = archive.read_bytes()
+    digest = base64.b64encode(hashlib.sha512(blob).digest()).decode()
+    root = f"https://registry.npmjs.org/{name}"
+    metadata_url = f"{root}/{version}"
+    tarball = f"{root}/-/cli-linux-arm64-{version}.tgz"
+    metadata = json.dumps({
+        "name": name, "version": version, "dist": {
+            "tarball": tarball,
+            "integrity": "sha512-" + ("incorrect" if case == "wrong-integrity" else digest),
+        },
+    }).encode()
+    requests = []
+
+    def get(url, *, timeout):
+        requests.append(url)
+        if (case in ("missing", "forbidden")
+                or case == "propagation" and len(requests) in (1, 3)):
+            raise HTTPError(url, 403 if case == "forbidden" else 404, "unavailable", {}, None)
+        return io.BytesIO({metadata_url: metadata, tarball: b"other" if case == "wrong-bytes" else blob}[url])
+
+    monkeypatch.setattr(verify_registry, "urlopen", get)
+    if case == "propagation":
+        verify_registry.verify_registry(archive, attempts=3, interval=0)
+        assert requests == [metadata_url, metadata_url, tarball, metadata_url, tarball]
+    elif case == "missing":
+        with pytest.raises(RuntimeError, match="verification exhausted"):
+            verify_registry.verify_registry(archive, attempts=3, interval=0)
+        assert requests == [metadata_url] * 3
+    elif case == "forbidden":
+        with pytest.raises(HTTPError, match="403"):
+            verify_registry.verify_registry(archive, attempts=3, interval=0)
+        assert requests == [metadata_url]
+    else:
+        with pytest.raises(ValueError, match="metadata differs|checksum mismatch"):
+            verify_registry.verify_registry(archive, attempts=3, interval=0)
+        assert requests == ([metadata_url] if case == "wrong-integrity" else [metadata_url, tarball])
 
 
 def test_shared_runtime_build_checks_python_packages_and_can_avoid_pr_archives():

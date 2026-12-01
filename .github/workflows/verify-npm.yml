@@ -1,0 +1,51 @@
+name: Verify public npm archive
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        type: string
+        required: true
+      package:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.14"
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: ${{ inputs.artifact }}
+          path: release-artifact
+      - name: Verify registry metadata and tarball
+        env:
+          PACKAGE: ${{ inputs.package }}
+        run: python npm/scripts/verify_registry.py release-artifact "$PACKAGE"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: inputs.package == '@pyjsdev/cli'
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Install and execute the published launcher
+        if: inputs.package == '@pyjsdev/cli'
+        run: |
+          version=$(python npm/scripts/release.py version --tag "$GITHUB_REF_NAME")
+          cd "$(mktemp -d)"
+          npm init --yes >/dev/null
+          npm install --registry=https://registry.npmjs.org --cache "$PWD/cache" \
+            --ignore-scripts --no-audit --no-fund "@pyjsdev/cli@$version"
+          actual=$(./node_modules/.bin/pyjs --version)
+          test "$actual" = "pyjs $version"
+          result=$(./node_modules/.bin/pyjs -c 'print(6 * 7)')
+          test "$result" = "42"

@@ -176,8 +176,10 @@ def test_publication_uses_gated_artifacts_and_scoped_permissions():
     assert all("password" not in step["with"] and "skip-existing" not in step["with"]
                for step in uploads)
     assert set(jobs["github-release"]["needs"]) == {
-        "preflight", "assemble", "publish-python", "publish-launcher",
+        "preflight", "assemble", "verify-python", "verify-launcher",
     }
+    assert jobs["verify-python"]["needs"] == ["preflight", "publish-python"]
+    assert "environment" not in jobs["verify-python"]
     assert jobs["github-release"]["permissions"] == {"contents": "write"}
     for name in ("assemble", "publish-python", "github-release"):
         commands = "\n".join(step.get("run", "") for step in jobs[name]["steps"])

@@ -63,7 +63,9 @@
   collection-field restrictions remain unchanged.
 
 - Release tooling prints absolute npm archive paths so publication treats them
-  as local files rather than GitHub repository shorthand.
+  as local files rather than GitHub repository shorthand. Read-only jobs
+  check that the public npm tarballs match the tested archives and that the
+  published launcher runs before the GitHub release is created.
 
 ## 0.5.0
 
