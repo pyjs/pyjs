@@ -753,6 +753,26 @@ def _write_bundle(
         names = ", ".join(value.alias for value in npm_imports)
         w(f"import {{ {names} }} from './pyjs-vendor.js';\n")
 
+    if parent_filename is None:
+        # A generic model can defer an application module which subclasses a
+        # still-loading ancestor. Complete the active import chain first.
+        w(textwrap.dedent("""\
+    const deferredImports = new Set();
+    let importDepth = 0;
+    const runDeferredImports = () => {
+      if (importDepth) return;
+      importDepth++;
+      try {
+        for (const dependency of deferredImports) {
+          deferredImports.delete(dependency);
+          importModule(dependency);
+        }
+      } finally {
+        importDepth--;
+      }
+    };
+    """))
+
     if parent_filename is not None:
         w(f"import {{ define, importModule }} from {f'./{parent_filename}'!r};\n")
     elif fragmented:
@@ -768,14 +788,16 @@ def _write_bundle(
         };
         const runModuleFactories = (name, module) => {
           const factories = modules.get(name);
-          while (module.factoryIndex < factories.length) {
-            const moduleFactory = factories[module.factoryIndex++];
-            moduleFactory(module.exports, module.importer);
+          importDepth++;
+          try {
+            while (module.factoryIndex < factories.length) {
+              const moduleFactory = factories[module.factoryIndex++];
+              moduleFactory(module.exports, module.importer);
+            }
+          } finally {
+            importDepth--;
           }
-          for (const dependency of module.deferredImports) {
-            module.deferredImports.delete(dependency);
-            importModule(dependency);
-          }
+          runDeferredImports();
         };
         const importModule = (name) => {
           if (moduleCache.has(name)) {
@@ -789,11 +811,10 @@ def _write_bundle(
           const module = {
             exports: {},
             factoryIndex: 0,
-            deferredImports: new Set(),
           };
           module.importer = (dependency) => importModule(dependency);
           module.importer.defer = (dependency) => {
-            module.deferredImports.add(dependency);
+            deferredImports.add(dependency);
           };
           moduleCache.set(name, module);
           runModuleFactories(name, module);
@@ -817,16 +838,19 @@ def _write_bundle(
         throw new Error(`Module '${name}' does not exist.`);
       }
       const moduleFactory = modules.get(name);
-      const module = {exports: {}, deferredImports: new Set()};
+      const module = {exports: {}};
       const importer = (dependency) => importModule(dependency);
       importer.defer = (dependency) => {
-        module.deferredImports.add(dependency);
+        deferredImports.add(dependency);
       };
       moduleCache.set(name, module);
-      moduleFactory(module.exports, importer);
-      for (const dependency of module.deferredImports) {
-        importModule(dependency);
+      importDepth++;
+      try {
+        moduleFactory(module.exports, importer);
+      } finally {
+        importDepth--;
       }
+      runDeferredImports();
       return module.exports;
     };
     """)
@@ -3353,9 +3377,5 @@ class HydrateGenerator(ast.NodeVisitor):
             ):
                 self.fill("super._hydrate();")
                 return
-            # TODO: this should probably just only allow addEventListener,
-            #       a general customizable solution would be even better
-            if isinstance(func, Attribute) and (
-                func.value.obj in self.elements or func.attr == "addEventListener"
-            ):
+            if isinstance(func, Attribute) and hydration_replays_call(func, self.elements):
                 self.transpiler.traverse(node)

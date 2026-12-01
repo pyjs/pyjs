@@ -7,7 +7,8 @@ from pyjs.testing.web import wait_for_frames
 from pyjs.web.dom import document
 from pyjs.web.domx import button, div
 from pyjs.web.events import Event
-from pyjs.web.ui.combobox import Combobox, ComboboxItem
+from pyjs.web.ui.choice import ChoiceItem
+from pyjs.web.ui.combobox import Combobox, MultiCombobox
 from pyjs.web.ui.input_group import InputGroup, InputGroupAddon, InputGroupInput
 from pyjs.web.ui.message_scroller import MessageScroller
 from pyjs.web.ui.scroll_area import ScrollArea
@@ -137,15 +138,15 @@ async def test_start_addons_render_before_the_control_without_changing_dom_order
 
 @js
 def test_combobox_multi_select_click_toggles_once():
-    python_item = ComboboxItem("Python", "Python")
-    rust_item = ComboboxItem("Rust", "Rust")
-    combobox = Combobox(python_item, rust_item, multiple=True)
+    python_item = ChoiceItem("Python", "Python")
+    rust_item = ChoiceItem("Rust", "Rust")
+    combobox = MultiCombobox(python_item, rust_item, label="Languages")
     mount(combobox)
     combobox.open()
     bubbling_click(python_item.element)
-    assert combobox.selected_values == ["Python"]
+    assert combobox.values == ["Python"]
     bubbling_click(rust_item.element)
-    assert combobox.selected_values == ["Python", "Rust"]
+    assert combobox.values == ["Python", "Rust"]
 
 
 @js
@@ -163,29 +164,29 @@ def test_toaster_action_emits_once():
 
 @js
 def test_combobox_clear_refreshes_filtered_items():
-    python_item = ComboboxItem("py", "Python")
-    js_item = ComboboxItem("js", "JavaScript")
-    combobox = Combobox(python_item, js_item)
+    python_item = ChoiceItem("py", "Python")
+    js_item = ChoiceItem("js", "JavaScript")
+    combobox = Combobox(python_item, js_item, label="Language")
     mount(combobox)
     combobox.open()
     combobox.input.value = "xyz"
     combobox.on_input(Event("input"))
-    assert combobox.empty.getAttribute("hidden") is None
+    assert combobox.status.getAttribute("hidden") is None
     bubbling_click(combobox.clear)
     assert combobox.input.value == ""
     assert python_item.element.getAttribute("hidden") is None
-    assert combobox.empty.getAttribute("hidden") == ""
+    assert combobox.status.getAttribute("hidden") == ""
 
 
 @js
 def test_combobox_highlight_preserves_selected_aria():
-    python_item = ComboboxItem("py", "Python")
-    js_item = ComboboxItem("js", "JavaScript")
-    combobox = Combobox(python_item, js_item)
+    python_item = ChoiceItem("py", "Python")
+    js_item = ChoiceItem("js", "JavaScript")
+    combobox = Combobox(python_item, js_item, label="Language")
     mount(combobox)
     combobox.open()
     bubbling_click(js_item.element)
-    assert combobox.selected_value == "js"
+    assert combobox.value == "js"
     assert js_item.element.getAttribute("aria-selected") == "true"
     combobox.open()
     assert js_item.element.getAttribute("aria-selected") == "true"
@@ -195,8 +196,8 @@ def test_combobox_highlight_preserves_selected_aria():
 
 @js
 def test_combobox_removes_portaled_panel_when_disconnected():
-    python_item = ComboboxItem("Python", "Python")
-    combobox = Combobox(python_item)
+    python_item = ChoiceItem("Python", "Python")
+    combobox = Combobox(python_item, label="Language")
     mount(combobox)
     combobox.open()
     assert combobox.panel.parentElement is document.body
@@ -205,7 +206,7 @@ def test_combobox_removes_portaled_panel_when_disconnected():
     mount(combobox)
     combobox.open()
     bubbling_click(python_item.element)
-    assert combobox.selected_value == "Python"
+    assert combobox.value == "Python"
 
 
 @js

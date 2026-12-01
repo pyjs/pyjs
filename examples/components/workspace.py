@@ -32,6 +32,7 @@ from pyjs.web.ui.card import Card, CardAction, CardContent, CardDescription, Car
 from pyjs.web.ui.carousel import Carousel, CarouselItem
 from pyjs.web.ui.chart import BarChart
 from pyjs.web.ui.checkbox import Checkbox
+from pyjs.web.ui.choice import ChoiceItem
 from pyjs.web.ui.collapsible import Collapsible, CollapsibleContent, CollapsibleTrigger
 from pyjs.web.ui.context_menu import (
     ContextMenu,
@@ -80,7 +81,7 @@ from pyjs.web.ui.pagination import (
 from pyjs.web.ui.progress import ProgressBar
 from pyjs.web.ui.radio_group import RadioGroup, RadioGroupItem
 from pyjs.web.ui.scroll_area import ScrollArea
-from pyjs.web.ui.select import Select, SelectContent, SelectItem, SelectTrigger
+from pyjs.web.ui.select import Select
 from pyjs.web.ui.separator import Separator
 from pyjs.web.ui.sheet import (
     Sheet,
@@ -206,13 +207,8 @@ class WorkspaceApp(Widget):
         self.pasted_files = ref(p({"role": "status", "data-testid": "pasted-files"}))
         self.task_priority = ref(
             Select(
-                SelectTrigger("Choose priority"),
-                SelectContent(
-                    SelectItem("low", "Low"),
-                    SelectItem("medium", "Medium"),
-                    SelectItem("high", "High"),
-                ),
-                value="medium",
+                ChoiceItem("low", "Low"), ChoiceItem("medium", "Medium"),
+                ChoiceItem("high", "High"), label="Priority", value="medium",
             )
         )
         self.task_type = ref(
@@ -566,14 +562,9 @@ class WorkspaceApp(Widget):
         search = Input(placeholder="Filter tasks...", name="task-search")
         search.setAttribute("aria-label", "Filter tasks")
         status_filter = Select(
-            SelectTrigger("Status"),
-            SelectContent(
-                SelectItem("all", "All statuses"),
-                SelectItem("todo", "Todo"),
-                SelectItem("progress", "In progress"),
-                SelectItem("blocked", "Blocked"),
-            ),
-            value="all",
+            ChoiceItem("all", "All statuses"), ChoiceItem("todo", "Todo"),
+            ChoiceItem("progress", "In progress"), ChoiceItem("blocked", "Blocked"),
+            label="Status", value="all",
         )
         density = ToggleGroup(
             Toggle("Comfortable", value="comfortable", pressed=True, size="sm"),

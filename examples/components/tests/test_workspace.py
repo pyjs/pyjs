@@ -22,7 +22,7 @@ def test_workspace_renders_the_complete_launch_view_on_the_server():
 def test_workspace_form_defaults_are_stored_on_the_components():
     app = WorkspaceApp()
 
-    assert app.task_priority.selected_value == "medium"
+    assert app.task_priority.value == "medium"
     assert app.task_type.current_value() == "feature"
     assert app.due_date.selected_day() == "28"
     assert app.notification_switch.is_checked()

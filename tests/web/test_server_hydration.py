@@ -31,10 +31,13 @@ def test_server_effect_output_hydrates_without_repeating_initial_work(tmp_path, 
             class EffectProbe(CustomElement):
                 value = state(7)
 
-                def __init__(self):
+                def __init__(self, label: str = "Increment", disabled: bool = False):
                     super().__init__()
                     self.result = ref(tag("output", "7"))
                     self.increment_button = ref(button("+"))
+                    self.increment_button.setAttribute("aria-label", label)
+                    if disabled:
+                        self.increment_button.setAttribute("disabled", "")
                     self.increment_button.addEventListener("click", self.increment)
                     tag(self, self.result, self.increment_button)
 
@@ -115,6 +118,8 @@ def test_server_effect_output_hydrates_without_repeating_initial_work(tmp_path, 
                     "effect-probe", "data-effect-runs"
                 ) == "1"
                 assert await page.text("effect-probe output") == "7"
+                assert await page.attribute("effect-probe button", "aria-label") == "Increment"
+                assert await page.attribute("effect-probe button", "disabled") is None
 
                 await page.click("effect-probe button")
                 await page.wait_for_attribute(

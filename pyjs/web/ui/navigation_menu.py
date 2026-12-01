@@ -1,8 +1,9 @@
 from pyjs import js
-from pyjs.web.domx import a, button, div, tag, tw
-from pyjs.web.events import Event
+from pyjs.web.domx import a, button, div, ref, tag, tw
+from pyjs.web.events import Event, KeyboardEvent
 from pyjs.web.html import HTMLElement
 from pyjs.web.ui import Widget
+from pyjs.web.ui.disclosure import set_disclosure
 
 
 @js
@@ -29,33 +30,38 @@ def NavigationMenuList(*children):
 class NavigationMenuItem(Widget):
     def __init__(self, trigger: HTMLElement, content: HTMLElement):
         super().__init__()
-        self.trigger = trigger
-        self.content = content
+        self.trigger = ref(trigger)
+        self.content = ref(content)
+        content_id = self.get_component_id() + "-content"
+        self.content.setAttribute("id", content_id)
+        self.trigger.setAttribute("aria-controls", content_id)
         self.add(
             tw("relative list-item"),
             {
                 "data-slot": "navigation-menu-item",
-                "data-state": "closed",
                 "role": "listitem",
             },
             self.trigger,
             self.content,
         )
+        self.set_open(False)
         self.trigger.addEventListener("click", self.toggle)
+        self.addEventListener("keydown", self.keydown)
 
     def is_open(self) -> bool:
         return self.getAttribute("data-state") == "open"
 
     def set_open(self, open: bool):
-        self.setAttribute("data-state", "open" if open else "closed")
-        self.trigger.setAttribute("aria-expanded", "true" if open else "false")
-        if open:
-            self.content.removeAttribute("hidden")
-        else:
-            self.content.setAttribute("hidden", "")
+        set_disclosure(self, self.trigger, self.content, open)
 
     def toggle(self, event: Event):
         self.set_open(not self.is_open())
+
+    def keydown(self, event: KeyboardEvent):
+        if event.key == "Escape" and not event.defaultPrevented and self.is_open():
+            event.preventDefault()
+            self.set_open(False)
+            self.trigger.focus()
 
 
 @js

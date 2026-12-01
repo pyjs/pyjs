@@ -2,6 +2,7 @@ from pyjs import js
 from pyjs.web.domx import ProxyElement, button, ref, tag, tw
 from pyjs.web.events import Event
 from pyjs.web.ui import Widget
+from pyjs.web.ui.disclosure import set_disclosure
 
 
 @js
@@ -60,12 +61,7 @@ class Collapsible(Widget):
         return self.trigger.getAttribute("aria-expanded") == "true"
 
     def set_open(self, open: bool):
-        state = "open" if open else "closed"
-        self.setAttribute("data-state", state)
-        self.trigger.setAttribute("aria-expanded", "true" if open else "false")
-        self.trigger.setAttribute("data-state", state)
-        self.content.setAttribute("data-state", state)
-        self.content.setAttribute("style", "display: block" if open else "display: none")
+        set_disclosure(self, self.trigger.element, self.content.element, open)
 
     def clicked(self, event: Event):
         self.set_open(not self.is_open())

@@ -8,7 +8,7 @@ from pyjs.server import OperationError, OperationIssue, Page
 from pyjs.web.crypto import crypto
 from pyjs.web.dom import Element, document
 from pyjs.web.domx import input, tag
-from pyjs.web.html import HTMLInputElement
+from pyjs.web.html import HTMLElement, HTMLInputElement
 from pyjs.web.ssr import render_html
 from pyjs.web.ui.model import (
     BooleanModelColumn,
@@ -196,8 +196,11 @@ def test_explicit_model_field_can_own_multiple_dom_controls():
     class Point(BaseModel):
         coordinates: list[int]
 
-    class CoordinateModelField(ModelField):
-        def create(self, model: BaseModel) -> Element:
+    class CoordinateModelField(ModelField[HTMLElement]):
+        def wrap(self, control: HTMLElement) -> Element:
+            return control
+
+        def create_control(self, model: BaseModel) -> HTMLElement:
             element = tag(
                 "div",
                 input({"name": self.name + ".x", "type": "number"}),
@@ -238,7 +241,7 @@ def test_explicit_model_field_can_own_multiple_dom_controls():
     assert form.read_model() == Point(coordinates=[5, 12])
     assert render_html(form.element) == (
         '<form class="grid gap-4" data-slot="model-form"><div '
-        'data-model-field="coordinates"><input name="coordinates.x" '
+        'data-model-control="" data-model-field="coordinates"><input name="coordinates.x" '
         'type="number"/><input name="coordinates.y" type="number"/></div>'
         "</form>"
     )

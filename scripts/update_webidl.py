@@ -202,6 +202,7 @@ DEFINITION_MODULE_OVERRIDES = {
     "DOMRect": "dom",
     "DOMRectInit": "dom",
     "DOMRectReadOnly": "dom",
+    "FormData": "html",
     "History": "dom",
     "Location": "dom",
     "Navigator": "dom",

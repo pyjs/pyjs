@@ -5,6 +5,8 @@ from pyjs.web.dom import Element, HTMLCollection
 from pyjs.web.domx import ref, tag, tw
 from pyjs.web.events import Event, KeyboardEvent
 from pyjs.web.ui import Widget
+from pyjs.web.ui.collection import keyboard_destination
+from pyjs.web.ui.disclosure import set_disclosure
 
 
 @js
@@ -24,7 +26,7 @@ class AccordionItem(Widget):
         self.icon = ref(
             tag(
                 "span",
-                tw("pointer-events-none text-slate-500 transition-transform"),
+                tw("pointer-events-none text-slate-500 transition-transform group-aria-expanded/accordion:rotate-180"),
                 {"aria-hidden": "true", "data-slot": "accordion-trigger-icon"},
                 "⌄",
             )
@@ -33,7 +35,7 @@ class AccordionItem(Widget):
             tag(
                 "button",
                 tw(
-                    "flex w-full items-center justify-between gap-4 py-4 text-left text-sm "
+                    "group/accordion flex w-full items-center justify-between gap-4 py-4 text-left text-sm "
                     "font-medium text-slate-950 hover:underline focus-visible:outline-none "
                     "focus-visible:ring-2 focus-visible:ring-slate-400"
                 ),
@@ -79,12 +81,7 @@ class AccordionItem(Widget):
         return self.getAttribute("data-state") == "open"
 
     def set_open(self, open: bool):
-        self.setAttribute("data-state", "open" if open else "closed")
-        self.trigger.setAttribute("aria-expanded", "true" if open else "false")
-        self.trigger.setAttribute("data-state", "open" if open else "closed")
-        self.content.setAttribute("data-state", "open" if open else "closed")
-        self.content.setAttribute("style", "display: block" if open else "display: none")
-        self.icon.setAttribute("style", "transform: rotate(180deg)" if open else "")
+        set_disclosure(self, self.trigger, self.content, open)
 
 
 @js
@@ -125,43 +122,8 @@ class AccordionGroup(Widget):
                 return
 
     def keydown(self, event: KeyboardEvent):
-        if (
-            event.key != "ArrowUp"
-            and event.key != "ArrowDown"
-            and event.key != "Home"
-            and event.key != "End"
-        ):
-            return
         target = cast(Element, event.target)
-        first_item: AccordionItem | None = None
-        last_item: AccordionItem | None = None
-        previous_item: AccordionItem | None = None
-        following_item: AccordionItem | None = None
-        found_current = False
-        for item in self.get_items():
-            if first_item is None:
-                first_item = item
-            if item.trigger.contains(target):
-                found_current = True
-                previous_item = last_item
-            elif found_current and following_item is None:
-                following_item = item
-            last_item = item
-        if not found_current:
-            return
-        next_item: AccordionItem | None = None
-        if event.key == "Home":
-            next_item = first_item
-        elif event.key == "End":
-            next_item = last_item
-        elif event.key == "ArrowUp":
-            next_item = previous_item
-            if next_item is None:
-                next_item = last_item
-        else:
-            next_item = following_item
-            if next_item is None:
-                next_item = first_item
-        event.preventDefault()
-        if next_item is not None:
-            next_item.trigger.focus()
+        trigger = keyboard_destination(event.key, target, [item.trigger for item in self.get_items()])
+        if trigger is not None:
+            event.preventDefault()
+            trigger.focus()

@@ -7,13 +7,12 @@ import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.error import URLError
-from urllib.parse import quote
 from uuid import uuid4
 
 from pyjs.testing.android import AndroidTestSession
 from pyjs.testing.artifacts import Artifact, ArtifactManifest
 from pyjs.tooling.android import AndroidSDK
-from pyjs.tooling.browser import BrowserPage, CDPSession, request, request_json
+from pyjs.tooling.browser import BrowserPage, CDPSession, request_json
 from pyjs.tooling.command import stop_process
 
 LEASE_ROOT = Path.home() / '.cache' / 'pyjs' / 'android-browser'
@@ -48,6 +47,8 @@ class AndroidBrowser:
     """Real Chrome and IME on an explicitly selected, dedicated test AVD.
 
     Uses BrowserPage for DOM/CDP operations, not Android native view selectors.
+    Chrome restarts on entry to isolate native window and keyboard state;
+    its profile is retained. Use one session for same-process lifecycle tests.
     Existing emulator processes survive the session; owned tabs and forwards do
     not. A crashed process leaves a lease that must be inspected before removal.
     """
@@ -67,6 +68,7 @@ class AndroidBrowser:
         self._captured_errors = []
         self.reverse_ports = []
         self.debug_port = None
+        self.browser_session = None
         self.settings = {}
         self.metadata = {'avd': avd}
         # ADB discovers running emulators by AVD name, independently of which
@@ -124,6 +126,10 @@ class AndroidBrowser:
             package = await self.adb('shell', 'pm', 'path', 'com.android.chrome')
             if not package.startswith('package:'):
                 raise RuntimeError('Chrome is missing. Use a dedicated AVD with a Chrome-enabled image.')
+            # Closing a CDP tab does not reset Chrome's native IME state. After
+            # rotation, a later tab can focus a textarea but immediately hide
+            # its keyboard. Restart only in the exclusively leased test AVD.
+            await self.adb('shell', 'am', 'force-stop', 'com.android.chrome')
             result = await self.adb('shell', 'am', 'start', '-W', '-a',
                                     'android.intent.action.MAIN', '-c',
                                     'android.intent.category.LAUNCHER', '-p', 'com.android.chrome')
@@ -170,35 +176,71 @@ class AndroidBrowser:
 
     async def new_page(self, url='about:blank') -> BrowserPage:
         target = await _finish(
-            asyncio.to_thread(request_json, self.endpoint + '/json/new?' + quote(url, safe=''), 'PUT'),
-            lambda target: self.targets.add(target['id']),
+            self._target_command('Target.createTarget', url=url),
+            lambda target: self.targets.add(target['targetId']),
         )
+        target_id = target['targetId']
         page = None
 
         def retain(session):
             nonlocal page
-            page = BrowserPage(session, target['id'])
+            page = BrowserPage(session, target_id)
             self.pages.append(page)
 
         try:
             # DevTools can accept connections while cold Chrome is still on
             # its Android splash screen and has not started the renderer.
             async with asyncio.timeout(30):
-                await _finish(CDPSession.open(target['webSocketDebuggerUrl']), retain)
+                socket = self.endpoint.replace('http:', 'ws:') + '/devtools/page/' + target_id
+                await _finish(CDPSession.open(socket), retain)
                 await page.initialize()
+            # A cold Chrome can keep its splash up until it has a page to draw.
+            await page.bring_to_front()
+            await self.wait_for_window()
+            await page.wait_for(
+                'document.hasFocus() && document.visibilityState === "visible"',
+                'Chrome page focus (dismiss native Chrome first-run prompts in the test AVD)',
+            )
         except BaseException as error:
             try:
-                await _finish(self._failed_page(page, target['id'], error))
+                await _finish(self._failed_page(page, target_id, error))
             except asyncio.CancelledError:
                 if not isinstance(error, asyncio.CancelledError):
                     raise
             raise
-        await page.bring_to_front()
-        await page.wait_for(
-            'document.hasFocus() && document.visibilityState === "visible"',
-            'Chrome page focus (dismiss native Chrome first-run prompts in the test AVD)',
-        )
         return page
+
+    async def _target_command(self, method, **params):
+        # Chrome Android can reject the HTTP /json/new endpoint while the
+        # standard Target domain remains available. Keep allocation and release
+        # on that same protocol, including cancellation cleanup.
+        if self.browser_session is None:
+            await _finish(
+                CDPSession.open(self.metadata['browser']['webSocketDebuggerUrl']),
+                lambda connection: setattr(self, 'browser_session', connection),
+            )
+        return await self.browser_session.send(method, params)
+
+    async def wait_for_window(self, *, timeout=30):
+        """Wait until Chrome's native window is visible without its startup cover."""
+        try:
+            async with asyncio.timeout(timeout):
+                while True:
+                    state = await self.adb('shell', 'dumpsys', 'window')
+                    windows = re.split(r'\n *Window #\d+ ', '\n' + state)[1:]
+                    visible = [block for block in windows
+                               if 'com.android.chrome/' in block.splitlines()[0]
+                               and 'isVisible=true' in block]
+                    starting = [block for block in windows
+                                if 'Splash Screen com.android.chrome' in block.splitlines()[0]
+                                and 'isVisible=true' in block]
+                    focused = re.search(r'mCurrentFocus=Window\{[^\n]*com\.android\.chrome/', state)
+                    if visible and focused and not starting:
+                        return
+                    await asyncio.sleep(.1)
+        except TimeoutError:
+            raise TimeoutError('Chrome native window did not become visible; '
+                               'DevTools readiness does not establish on-screen rendering') from None
 
     async def _failed_page(self, page, target, error):
         if page is not None:
@@ -209,7 +251,7 @@ class AndroidBrowser:
             else:
                 self.pages.remove(page)
         try:
-            await asyncio.to_thread(request, self.endpoint + '/json/close/' + target)
+            await self._target_command('Target.closeTarget', targetId=target)
         except Exception as failure:
             error.add_note(f'Browser target cleanup failed: {failure}')
         else:
@@ -266,16 +308,34 @@ class AndroidBrowser:
             return False
         return None
 
-    async def wait_for_keyboard(self, visible=True, *, timeout=10):
+    async def wait_for_keyboard(self, visible=True, *, page: BrowserPage | None = None, timeout=10):
+        """Wait for native visibility and, when supplied, settled page geometry."""
+        previous, unchanged_since = None, 0
+        clock = asyncio.get_running_loop().time
         async with asyncio.timeout(timeout):
-            while await self.keyboard_visible() != visible:
+            while True:
+                if await self.keyboard_visible() != visible:
+                    previous = None
+                elif page is None:
+                    return
+                else:
+                    # The native IME becomes visible before Chrome finishes
+                    # resizing its viewport. Two frames can both precede that
+                    # resize, so require an observed quiet interval instead.
+                    geometry = await page.evaluate(
+                        '[innerWidth,innerHeight,visualViewport.width,visualViewport.height,'
+                        'visualViewport.offsetLeft,visualViewport.offsetTop]')
+                    if geometry != previous:
+                        previous, unchanged_since = geometry, clock()
+                    elif clock() - unchanged_since >= .2:
+                        return
                 await asyncio.sleep(.1)
 
     async def dismiss_keyboard(self, page: BrowserPage):
         # A stale IME flag followed by Android Back can close the entire tab.
         # Blurring this owned document cannot navigate another browser page.
         await page.evaluate('document.activeElement?.blur()')
-        await self.wait_for_keyboard(False)
+        await self.wait_for_keyboard(False, page=page)
 
     async def rotate(self, page: BrowserPage, *, landscape=False):
         await self.adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0')
@@ -308,6 +368,9 @@ class AndroidBrowser:
             await capture(service, service + '.txt', 'log', 'text/plain',
                           lambda service=service: self.adb('shell', 'dumpsys', service))
         await capture('logcat', 'logcat.txt', 'log', 'text/plain', lambda: self.adb('logcat', '-d', '-t', '400'))
+        await capture('ime-logcat', 'ime-logcat.txt', 'log', 'text/plain',
+                      lambda: self.adb('logcat', '-d', '-s', 'ImeTracker',
+                                      'InputMethodManagerService', 'InsetsController', 'InputMethodManager'))
         for index, page in enumerate(self.pages):
             async def inspect(page=page):
                 async with asyncio.timeout(10):
@@ -332,6 +395,7 @@ class AndroidBrowser:
             raise
 
     async def screenshot(self, path: Path):
+        await self.wait_for_window()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(await self.adb('exec-out', 'screencap', '-p', text=False))
 
@@ -348,11 +412,14 @@ class AndroidBrowser:
                 logging.getLogger(__name__).warning('Android browser cleanup: %s', error)
 
         for target in self.targets:
-            await attempt(lambda target=target: asyncio.to_thread(request, self.endpoint + '/json/close/' + target))
+            await attempt(lambda target=target: self._target_command('Target.closeTarget', targetId=target))
         self.targets.clear()
         for page in self.pages:
             await attempt(page.session.close)
         self.pages.clear()
+        if self.browser_session is not None:
+            await attempt(self.browser_session.close)
+            self.browser_session = None
         if self.device:
             for (namespace, key), value in self.settings.items():
                 args = ('delete', namespace, key) if value == 'null' else ('put', namespace, key, value)

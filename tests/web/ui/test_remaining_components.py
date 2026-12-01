@@ -17,7 +17,8 @@ from pyjs.web.ui.bubble import Bubble, BubbleContent
 from pyjs.web.ui.calendar import Calendar
 from pyjs.web.ui.carousel import Carousel, CarouselItem
 from pyjs.web.ui.chart import BarChart, LineChart, MultiLineChart
-from pyjs.web.ui.combobox import Combobox, ComboboxItem
+from pyjs.web.ui.choice import ChoiceItem
+from pyjs.web.ui.combobox import Combobox
 from pyjs.web.ui.command import Command, CommandItem
 from pyjs.web.ui.context_menu import (
     ContextMenu,
@@ -61,7 +62,7 @@ from pyjs.web.ui.pagination import (
 )
 from pyjs.web.ui.resizable import ResizableHandle, ResizablePanel, ResizablePanelGroup
 from pyjs.web.ui.scroll_area import ScrollArea
-from pyjs.web.ui.select import Select, SelectContent, SelectItem, SelectTrigger
+from pyjs.web.ui.select import Select
 from pyjs.web.ui.sidebar import (
     MobileSidebar,
     Sidebar,
@@ -127,7 +128,8 @@ def test_remaining_form_and_navigation_primitives_use_native_semantics():
     assert 'data-bound="' not in render_html(input_group)
     assert 'data-bound="' not in render_html(MessageScroller("One", "Two"))
     assert 'data-bound="' not in render_html(ScrollArea("Long content", height="10rem"))
-    assert native_select.children[0].getAttribute("aria-label") == "Number"
+    assert native_select.tagName == "SELECT"
+    assert native_select.getAttribute("aria-label") == "Number"
     assert pagination.getAttribute("aria-label") == "Pagination"
     assert current_page.getAttribute("aria-current") == "page"
     assert navigation.tagName == "NAV"
@@ -198,8 +200,8 @@ def test_remaining_interactive_components_store_initial_state_on_the_dom():
     otp = InputOTP(6, name="code")
     scroller = MessageScroller("One", "Two")
     select = Select(
-        SelectTrigger("Choose a fruit"),
-        SelectContent(SelectItem("apple", "Apple"), SelectItem("pear", "Pear")),
+        ChoiceItem("apple", "Apple"), ChoiceItem("pear", "Pear"),
+        label="Fruit", placeholder="Choose a fruit",
         value="pear",
     )
     toaster = Toaster()
@@ -215,8 +217,8 @@ def test_remaining_interactive_components_store_initial_state_on_the_dom():
     assert len(otp.children[1].children) == 6
     assert scroller.viewport.getAttribute("role") == "region"
     assert scroller.content.getAttribute("role") == "log"
-    assert select.selected_value == "pear"
-    assert select.item_elements()[1].getAttribute("aria-selected") == "true"
+    assert select.value == "pear"
+    assert select.navigation.items[1].getAttribute("aria-selected") == "true"
     assert toaster.getAttribute("aria-live") == "polite"
 
 
@@ -421,7 +423,7 @@ def test_remaining_composite_components_have_coherent_server_state():
         ContextMenuContent(ContextMenuItem("copy", "Copy")),
     )
     menubar = Menubar(MenubarMenu("File", MenubarItem("new", "New")))
-    combobox = Combobox(ComboboxItem("Python", "Python"), name="language")
+    combobox = Combobox(ChoiceItem("Python", "Python"), label="Language", name="language")
     date_picker = DatePicker(Calendar("July", 2026, selected_day=21))
     sidebar = Sidebar("Navigation")
     inset = SidebarInset(SidebarTrigger("☰"), "Content")

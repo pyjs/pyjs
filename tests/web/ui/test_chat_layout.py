@@ -1,74 +1,19 @@
 """The same hydrated conversation exercises desktop layout and actual Android IME."""
 
 import asyncio
-import functools
 import json
-import threading
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from examples.components.chat_composition import chat_page
 from pyjs import js
-from pyjs.javascript.transpiler import bundle
-from pyjs.server.rendering import page
 from pyjs.testing.android_browser import AndroidBrowser
 from pyjs.tooling.browser import Browser
-from pyjs.web.domx import div, ref, tag, tw
-from pyjs.web.events import Event
-from pyjs.web.ssr import render_html
+from pyjs.web.domx import div, tag
 from pyjs.web.ui import Widget
-from pyjs.web.ui.chat import (
-    ChatBody,
-    ChatFooter,
-    ChatHeading,
-    ChatHistory,
-    ChatPanel,
-    ChatView,
-)
-from pyjs.web.ui.input_group import InputGroupButton, InputGroupTextarea
-from pyjs.web.ui.prompt_input import PromptInput
+from pyjs.web.ui.chat import ChatPanel
 from pyjs.web.ui.styles import Stylesheet
-
-
-@js
-class ComposerFixture(Widget):
-    def __init__(self):
-        super().__init__()
-        self.add(tw('contents'))
-        self.field = ref(InputGroupTextarea('Write a message'))
-        self.field.setAttribute('rows', '1')
-        self.send = ref(InputGroupButton('Send'))
-        self.send.setAttribute('type', 'submit')
-        self.remove_button = ref(InputGroupButton('Remove image'))
-        self.prompt = ref(PromptInput(self.field, self.send, compact=True))
-        self.prompt.set_attachments(div('preview.png', self.remove_button))
-        self.form = ref(tag('form', self.prompt))
-        self.add(self.form)
-
-    def initialize(self):
-        # The parent initializes before its SSR child's references are restored.
-        self.prompt.set_attachments(div('preview.png', self.remove_button))
-        self.prompt.show_attachments(True)
-        self.remove_button.addEventListener('click', self.remove_image)
-        self.form.addEventListener('submit', self.submit)
-        self.setAttribute('data-ready', '')
-
-    def remove_image(self, event: Event):
-        self.prompt.show_attachments(False)
-        self.setAttribute('data-removed', '')
-
-    def submit(self, event: Event):
-        event.preventDefault()
-        self.setAttribute('data-sent', self.field.value)
-
-
-@js
-def fixture_page():
-    history = ChatHistory(*[tag('p', 'A message with a long path: /' + 'segment/' * 30) for _ in range(20)])
-    return div(tw('flex'),
-        ChatView(ChatHeading('A long conversation title', 'Conversation details'),
-                 ChatBody(history, ChatFooter(ComposerFixture()))),
-        ChatPanel(div('Assistant'), ChatBody(ChatHistory(tag('p', 'Hello')), ChatFooter(ComposerFixture()))))
+from tests.web.ui.serve import serve_directory, write_page
 
 
 @js
@@ -104,43 +49,22 @@ def state_page():
 @pytest.fixture(scope='module')
 def chat_origin(tmp_path_factory):
     path = tmp_path_factory.mktemp('chat-layout')
-    source, css = bundle(fixture_page, include_main=True, call_main=False)
-    (path / 'app.js').write_text(source)
-    (path / 'app.css').write_text(css)
-    (path / 'index.html').write_text(page(fixture_page(), 'app.js', 'app.css'))
+    write_page(path / 'index.html', chat_page)
     (path / 'ssr.html').write_text((path / 'index.html').read_text().split('<script')[0])
-    state_source, state_css = bundle(state_page, include_main=True, call_main=False)
-    (path / 'state.js').write_text(state_source)
-    (path / 'state.css').write_text(state_css)
-    (path / 'state.html').write_text('<!doctype html><link rel="stylesheet" href="state.css">' +
-        render_html(PanelStateFixture()) + '<script type="module" src="state.js"></script>')
-    handler = functools.partial(SimpleHTTPRequestHandler, directory=str(path))
-    server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f'http://127.0.0.1:{server.server_port}'
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
-
-
-async def pointer_click(page, selector):
-    bounds = await page._selector_bounds(selector)
-    x, y = bounds['x'] + bounds['width'] / 2, bounds['y'] + bounds['height'] / 2
-    for kind in ('mousePressed', 'mouseReleased'):
-        await page.session.send('Input.dispatchMouseEvent', {
-            'type': kind, 'x': x, 'y': y, 'button': 'left', 'clickCount': 1})
+    write_page(path / 'state.html', state_page)
+    with serve_directory(path) as origin:
+        yield origin
 
 
 async def assert_field_visible(page, root):
     await page.wait_for('''(() => {
       const r = document.querySelector(ROOT + ' textarea').getBoundingClientRect();
       const v = visualViewport;
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       return r.height > 16 && r.top >= v.offsetTop &&
         r.bottom <= v.offsetTop + v.height && v.offsetTop + v.height - r.bottom < 40 &&
-        document.documentElement.scrollWidth <= innerWidth;
+        document.documentElement.scrollWidth <= innerWidth &&
+        hit === document.querySelector(ROOT + ' textarea');
     })()'''.replace('ROOT', json.dumps(root)), 'composer remains inside viewport')
 
 
@@ -163,9 +87,9 @@ def test_hydrated_chat_layout_focus_and_actions(chat_origin):
                     await page.fill(root + ' textarea', 'Line of a long draft\n' * 20)
                     await assert_field_visible(page, root)
                     if height >= 240:
-                        await pointer_click(page, root + ' [data-slot=prompt-attachments] button')
+                        await page.pointer_click(root + ' [data-slot=prompt-attachments] button')
                         await page.wait_for_selector(root + ' [data-removed]')
-                    await pointer_click(page, root + ' button[type=submit]')
+                    await page.pointer_click(root + ' button[type=submit]')
                     await page.wait_for_selector(root + ' [data-sent]')
                     assert await page.evaluate(f'document.querySelector({json.dumps(root + " [data-sent]")}).getAttribute("data-sent")') == 'Line of a long draft\n' * 20
                     if root.endswith('panel]') and height >= 240:
@@ -202,6 +126,51 @@ def test_chat_styles_and_panel_state_before_and_after_hydration(chat_origin):
     asyncio.run(scenario())
 
 
+def test_rich_chat_keeps_draft_and_history_while_attachment_actions_change(chat_origin, tmp_path):
+    async def scenario():
+        async with Browser() as browser:
+            page = await browser.new_page()
+            for width in (1280, 360):
+                await page.set_viewport(width, 740)
+                await page.navigate(chat_origin)
+                await page.wait_for_selector('[data-ready]')
+                for root in ('[data-slot=chat-view]', '[data-slot=chat-panel]'):
+                    if root.endswith('panel]'):
+                        if await page.attribute('[data-slot=chat-panel-toggle]', 'aria-expanded') == 'false':
+                            await page.pointer_click('[data-slot=chat-panel-toggle]')
+                    viewport = root + ' [data-slot=message-scroller-viewport]'
+                    distance = ('(node => node.scrollHeight - node.clientHeight - node.scrollTop)'
+                                f'(document.querySelector({json.dumps(viewport)}))')
+                    await page.wait_for(distance + ' < 2', 'latest message is visible')
+                    point = await page.pointer_position(viewport)
+                    await page.session.send('Input.dispatchMouseEvent', {
+                        'type': 'mouseWheel', **point, 'deltaX': 0, 'deltaY': -300})
+                    await page.wait_for(distance + ' > 100', 'history scrolls independently')
+                    await page.fill(root + ' textarea', 'Keep this draft while the upload changes.')
+                    await page.evaluate('''(() => {
+                        const composer = document.querySelector(ROOT + ' chat-composer');
+                        window.originalEditor = composer.querySelector('textarea');
+                        originalEditor.focus();
+                        composer.dispatchEvent(new Event('upload-error'));
+                    })()'''.replace('ROOT', json.dumps(root)))
+                    assert await page.evaluate('document.activeElement === originalEditor')
+                    assert await page.attribute(root + ' [data-slot=attachment]', 'data-state') == 'error'
+                    assert await page.evaluate('''Array.from(document.querySelector(
+                        ROOT + ' [data-align=block-end]').children)
+                        .map(node => node.getAttribute('aria-label'))
+                    '''.replace('ROOT', json.dumps(root))) == ['Retry image upload', 'Send message']
+                    await page.pointer_click(root + ' [aria-label="Retry image upload"]')
+                    assert await page.attribute(root + ' [data-slot=attachment]', 'data-state') == 'done'
+                    assert await page.evaluate('originalEditor.value') == 'Keep this draft while the upload changes.'
+                    await page.pointer_click(root + ' [aria-label="Scroll to latest message"]')
+                    await page.wait_for(distance + ' < 2', 'return to latest message')
+                    await page.settle()
+                    await page.screenshot(tmp_path / f'chat-{width}-{"panel" if root.endswith("panel]") else "page"}.png')
+                    assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                    assert not page.exceptions, page.exceptions
+    asyncio.run(scenario())
+
+
 def test_chat_with_android_keyboard(pyjs_android_browser_avd, chat_origin, tmp_path):
     async def scenario():
         async with AndroidBrowser(pyjs_android_browser_avd, artifacts=tmp_path) as browser:
@@ -209,22 +178,25 @@ def test_chat_with_android_keyboard(pyjs_android_browser_avd, chat_origin, tmp_p
             page = await browser.new_page(origin)
             await page.wait_for_selector('[data-ready]')
             for root in ('[data-slot=chat-view]', '[data-slot=chat-panel]'):
+                name = 'panel' if root.endswith('panel]') else 'page'
                 if root.endswith('panel]'):
                     await browser.tap(page, '[data-slot=chat-panel-toggle]')
                     await page.wait_for_attribute('[data-slot=chat-panel-toggle]', 'aria-expanded', 'true')
                 await browser.tap(page, root + ' textarea')
-                await browser.wait_for_keyboard()
+                await browser.wait_for_keyboard(page=page)
                 await page.session.send('Input.insertText', {'text': 'Long draft\n' * 20})
                 await assert_field_visible(page, root)
+                await browser.screenshot(tmp_path / (name + '-portrait-keyboard.png'))
                 await browser.tap(page, root + ' [data-slot=prompt-attachments] button')
                 await page.wait_for_selector(root + ' [data-removed]')
                 await browser.rotate(page, landscape=True)
                 await browser.tap(page, root + ' textarea')
-                await browser.wait_for_keyboard()
+                await browser.wait_for_keyboard(page=page)
                 await assert_field_visible(page, root)
+                await browser.screenshot(tmp_path / (name + '-landscape-keyboard.png'))
                 await browser.tap(page, root + ' button[type=submit]')
                 await page.wait_for_selector(root + ' [data-sent]')
-                await browser.screenshot(tmp_path / ('panel.png' if root.endswith('panel]') else 'page.png'))
+                await browser.screenshot(tmp_path / (name + '.png'))
                 await browser.dismiss_keyboard(page)
                 await browser.rotate(page)
             assert not page.exceptions, page.exceptions

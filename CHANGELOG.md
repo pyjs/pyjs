@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+- Select, Combobox and MultiCombobox accept labelled `ChoiceItem` options.
+  Pass `name` to submit selected keys with a native form. Required fields,
+  fieldset disabling, reset and browser history restoration work across all
+  three controls. Use `replace_items` to refresh the available choices.
+  Dismissing a single Combobox restores the submitted choice’s label.
+  Retyping that label preserves its key when labels repeat.
+- ModelForm supports typed custom controls. `ComboboxField` binds a
+  searchable picker to a string field.
+- Nested tab groups retain independent selections. Arrow keys move between
+  menu-bar triggers and between open menus. Escape closes a navigation
+  disclosure and restores focus to its trigger.
+- Tabs, accordions and disclosures preserve the panel's layout and inline
+  styles when opened or closed.
+- NativeSelect returns the HTMLSelectElement directly, including its native
+  picker, value and change event.
+- Toggle exposes its native button as `.control` and supports clicks after
+  server rendering. Arrow keys move focus among enabled buttons in a
+  ToggleGroup without changing which buttons are pressed.
+- DatePicker displays the selected day after server rendering. Selecting
+  a day closes the popup and returns focus to its trigger.
+
+- Android browser tests restart Chrome within their dedicated, leased AVD
+  while retaining its profile. Keyboard waits can include settled page
+  geometry, and failure artifacts retain filtered native keyboard logs.
+
+- Command and Combobox share reusable `ListNavigation` and attribute filtering.
+  Navigation state lives at `.navigation` instead of `.items` and `.selected`;
+  highlighting stays separate from the Combobox's selected values.
+- Floating panels share portable `place_floating` geometry, flip and constrain
+  to the visible viewport, follow scrolling and resizing, and stay interactive
+  inside native modal dialogs. Open-time observers and listeners are released
+  on removal or closing the dialog. `place_floating` replaces
+  `calculate_floating_position`; reusable geometry lives in `pyjs.ui.floating`.
+
 - Android apps can display and edit portable diagrams on a native Canvas,
   with node dragging, panning, pinch zoom and cancellable drag previews.
 

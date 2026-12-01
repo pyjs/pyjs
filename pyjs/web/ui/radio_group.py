@@ -1,15 +1,15 @@
 from typing import cast
 
 from pyjs import js
-from pyjs.web.dom import Element, HTMLCollection
+from pyjs.web.dom import HTMLCollection
 from pyjs.web.domx import input, ref, tag, tw
-from pyjs.web.events import Event
 from pyjs.web.ui import Widget
 
 
 @js
 class RadioGroupItem(Widget):
-    def __init__(self, value: str, *children, checked: bool = False):
+    def __init__(self, value: str, *children, checked: bool = False,
+                 disabled: bool = False):
         super().__init__()
         self.control = ref(
             input(
@@ -24,11 +24,12 @@ class RadioGroupItem(Widget):
                 },
             )
         )
+        if disabled:
+            self.control.setAttribute("disabled", "")
         self.add(
             tw("block"),
             {
                 "data-slot": "radio-group-item",
-                "data-state": "checked" if checked else "unchecked",
                 "data-value": value,
             },
             tag(
@@ -38,7 +39,7 @@ class RadioGroupItem(Widget):
                 *children,
             ),
         )
-        self.set_checked(checked)
+        self._set_default(checked)
 
     def get_value(self) -> str:
         value = self.getAttribute("data-value")
@@ -49,13 +50,18 @@ class RadioGroupItem(Widget):
     def is_checked(self) -> bool:
         return self.control.checked
 
+    def _set_default(self, checked: bool):
+        self.control.toggleAttribute("checked", checked)
+        self.control.checked = checked
+
+    @js
+    def set_checked(self, checked: bool):
+        # A selection made before SSR must survive HTML parsing.
+        self._set_default(checked)
+
+    @set_checked.client
     def set_checked(self, checked: bool):
         self.control.checked = checked
-        self.setAttribute("data-state", "checked" if checked else "unchecked")
-        if checked:
-            self.control.setAttribute("checked", "")
-        else:
-            self.control.removeAttribute("checked")
 
     def set_name(self, name: str):
         self.control.setAttribute("name", name)
@@ -63,6 +69,8 @@ class RadioGroupItem(Widget):
 
 @js
 class RadioGroup(Widget):
+    """Read selection from the native radios. Style a checked row with :has(:checked)."""
+
     def __init__(
         self,
         *items: RadioGroupItem,
@@ -71,24 +79,22 @@ class RadioGroup(Widget):
         orientation: str = "vertical",
     ):
         super().__init__()
-        values: list[str] = []
-        selected_value = value
-        group_name = name
-        if group_name == "":
-            group_name = self.get_component_id()
+        values: set[str] = set()
+        default_item: RadioGroupItem | None = None
+        group_name = name or self.get_component_id()
         for item in items:
             item_value = item.get_value()
-            for existing in values:
-                if existing == item_value:
-                    raise ValueError(
-                        "RadioGroupItem values must be unique within a RadioGroup"
-                    )
-            values.append(item_value)
+            if item_value in values:
+                raise ValueError("RadioGroupItem values must be unique within a RadioGroup")
+            values.add(item_value)
             item.set_name(group_name)
-            if value == "" and item.is_checked():
-                selected_value = item_value
-            elif value != "":
-                item.set_checked(item_value == value)
+            if value != "":
+                item._set_default(item_value == value)
+            elif item.is_checked():
+                # HTML resolves multiple checked defaults to the last radio.
+                if default_item is not None:
+                    default_item._set_default(False)
+                default_item = item
         self.add(
             tw(
                 "grid gap-3 data-[orientation=horizontal]:flex "
@@ -98,21 +104,23 @@ class RadioGroup(Widget):
                 "aria-orientation": orientation,
                 "data-orientation": orientation,
                 "data-slot": "radio-group",
-                "data-value": selected_value,
                 "role": "radiogroup",
             },
             *items,
         )
-        self.addEventListener("change", self.changed)
 
     def get_items(self) -> HTMLCollection[RadioGroupItem]:
         return cast(HTMLCollection[RadioGroupItem], self.children)
 
+    def checked_item(self) -> RadioGroupItem | None:
+        for item in self.get_items():
+            if item.is_checked():
+                return item
+        return None
+
     def current_value(self) -> str:
-        value = self.getAttribute("data-value")
-        if value is None:
-            return ""
-        return value
+        item = self.checked_item()
+        return "" if item is None else item.get_value()
 
     def select(self, value: str, focus: bool = False):
         for item in self.get_items():
@@ -120,11 +128,3 @@ class RadioGroup(Widget):
             item.set_checked(checked)
             if checked and focus:
                 item.control.focus()
-        self.setAttribute("data-value", value)
-
-    def changed(self, event: Event):
-        target = cast(Element, event.target)
-        for item in self.get_items():
-            if item.control.contains(target):
-                self.select(item.get_value())
-                return

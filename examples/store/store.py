@@ -1,5 +1,6 @@
 from typing import cast
 
+from pydantic import BaseModel
 from pyjs import effect, js, state
 from pyjs.server import (
     ApplicationPage,
@@ -16,7 +17,7 @@ from pyjs.web.crypto import crypto
 from pyjs.web.dom import Element
 from pyjs.web.domx import div, form, h1, input, p, ref, span, tag, tw
 from pyjs.web.events import Event
-from pyjs.web.html import HTMLButtonElement, HTMLInputElement, HTMLSelectElement
+from pyjs.web.html import HTMLButtonElement, HTMLElement, HTMLInputElement, HTMLSelectElement
 from pyjs.web.navigation import NavigationLayout
 from pyjs.web.ui import Widget
 from pyjs.web.ui.badge import Badge
@@ -26,10 +27,12 @@ from pyjs.web.ui.chart import LineChart
 from pyjs.web.ui.checkbox import Checkbox
 from pyjs.web.ui.date import DateText
 from pyjs.web.ui.empty import Empty, EmptyDescription, EmptyHeader, EmptyTitle
+from pyjs.web.ui.field import FieldLegend, FieldSet
 from pyjs.web.ui.infinite_scroll import InfiniteScroll
 from pyjs.web.ui.item import Item, ItemActions, ItemContent, ItemGroup, ItemTitle
-from pyjs.web.ui.model import IntegerModelField, ModelForm, TextModelField
+from pyjs.web.ui.model import ModelField, ModelForm, TextModelField, integer_model_value
 from pyjs.web.ui.pagination import CursorPagination
+from pyjs.web.ui.radio_group import RadioGroup, RadioGroupItem
 from pyjs.web.ui.separator import Separator
 from pyjs.web.ui.sheet import (
     Sheet,
@@ -112,9 +115,38 @@ class CheckoutForm(ModelForm[CheckoutDraft]):
 
 
 @js
+class RatingField(ModelField[RadioGroup]):
+    def _rating_key(self, model: BaseModel) -> str:
+        rating = integer_model_value(model, self.name)
+        if rating is None:
+            raise ValueError("A review requires a rating.")
+        return str(rating)
+
+    def create_control(self, model: BaseModel) -> RadioGroup:
+        choices = [RadioGroupItem(str(stars), str(stars)) for stars in range(1, 6)]
+        return RadioGroup(*choices, value=self._rating_key(model), name=self.name,
+                          orientation="horizontal")
+
+    def wrap(self, control: HTMLElement) -> Element:
+        caption_id = "rating-" + crypto.randomUUID()
+        control.setAttribute("aria-labelledby", caption_id)
+        return FieldSet(FieldLegend({"id": caption_id}, self.label), control)
+
+    def read(self, control: RadioGroup) -> int:
+        return int(control.current_value())
+
+    def update(self, control: RadioGroup, model: BaseModel):
+        control.select(self._rating_key(model))
+
+    def error_control(self, control: RadioGroup) -> HTMLElement | None:
+        checked = control.checked_item()
+        return None if checked is None else checked.control
+
+
+@js
 class ReviewForm(ModelForm[ReviewDraft]):
     author_name = TextModelField(label="Your name")
-    rating = IntegerModelField(label="Rating")
+    rating = RatingField(label="Rating")
     body = TextModelField(label="Review")
 
     class Meta:
@@ -553,8 +585,6 @@ class ProductInsights(Widget):
         self.browse_reviews.on_click(self.browse_all_reviews)
         self.review_form = ref(ReviewForm(default_review()))
         self.review_form.setAttribute("data-testid", "review-form")
-        self.review_form.get_control("rating").setAttribute("min", "1")
-        self.review_form.get_control("rating").setAttribute("max", "5")
         self.review_form.element.addEventListener("submit", self.submit_review)
         self.review_notice = ref(
             p(

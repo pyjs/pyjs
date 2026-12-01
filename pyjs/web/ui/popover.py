@@ -1,12 +1,13 @@
 from typing import cast
 
 from pyjs import js
+from pyjs.ui.floating import FloatingPosition
 from pyjs.web.dom import Element, document
 from pyjs.web.domx import ProxyElement, button, ref, tag, tw
 from pyjs.web.events import Event, KeyboardEvent
 from pyjs.web.html import HTMLElement
 from pyjs.web.ui import Widget
-from pyjs.web.ui.floating import FloatingPanel, FloatingPosition
+from pyjs.web.ui.floating import FloatingPanel, event_within
 
 
 @js
@@ -95,24 +96,6 @@ class PopoverContent(FloatingPanel):
 
 
 @js
-class PopoverClickListener:
-    def __init__(self, popover: Popover):
-        self.popover = popover
-
-    def handleEvent(self, event: Event):
-        self.popover.handle_document_click(event)
-
-
-@js
-class PopoverKeyListener:
-    def __init__(self, popover: Popover):
-        self.popover = popover
-
-    def handleEvent(self, event: KeyboardEvent):
-        self.popover.handle_keydown(event)
-
-
-@js
 class Popover(Widget):
     def __init__(
         self,
@@ -143,48 +126,29 @@ class Popover(Widget):
 
     def initialize(self):
         self.is_open = False
-        self.click_listener = PopoverClickListener(self)
-        self.key_listener = PopoverKeyListener(self)
+
+    def handleEvent(self, event: Event):
+        if event.type == "keydown":
+            self.handle_keydown(cast(KeyboardEvent, event))
+        else:
+            self.handle_document_click(event)
 
     def open(self) -> FloatingPosition:
-        side = self.getAttribute("data-side")
-        align = self.getAttribute("data-align")
-        side_offset = self.getAttribute("data-side-offset")
-        align_offset = self.getAttribute("data-align-offset")
-        resolved_side = "bottom"
-        resolved_align = "center"
-        resolved_side_offset = 4
-        resolved_align_offset = 0
-        if side is not None:
-            resolved_side = side
-        if align is not None:
-            resolved_align = align
-        if side_offset is not None:
-            resolved_side_offset = int(side_offset)
-        if align_offset is not None:
-            resolved_align_offset = int(align_offset)
-        position = self.content.open(
-            self.trigger.element,
-            side=resolved_side,
-            align=resolved_align,
-            side_offset=resolved_side_offset,
-            align_offset=resolved_align_offset,
-            on_dismiss=self.close,
-        )
+        position = self.content.open_from(self, self.trigger.element, on_close=self.close)
         self.is_open = True
         self.setAttribute("data-state", "open")
         self.trigger.set_expanded(True)
-        document.addEventListener("click", self.click_listener)
-        document.addEventListener("keydown", self.key_listener)
+        document.addEventListener("click", self)
+        document.addEventListener("keydown", self)
         return position
 
     def close(self, restore_focus: bool = False):
         if not self.is_open:
             return
-        document.removeEventListener("click", self.click_listener)
-        document.removeEventListener("keydown", self.key_listener)
-        self.content.close()
+        document.removeEventListener("click", self)
+        document.removeEventListener("keydown", self)
         self.is_open = False
+        self.content.close()
         self.setAttribute("data-state", "closed")
         self.trigger.set_expanded(False)
         if restore_focus:
@@ -204,13 +168,12 @@ class Popover(Widget):
     def handle_document_click(self, event: Event):
         if not self.is_open:
             return
-        target = cast(Element, event.target)
-        if self.contains(target) or self.content.contains(target):
+        if event_within(event, self, self.content):
             return
         self.close()
 
     def handle_keydown(self, event: KeyboardEvent):
-        if event.key == "Escape" and self.is_open:
+        if event.key == "Escape" and self.is_open and self.content.accepts_key(event):
             event.preventDefault()
             self.close(restore_focus=True)
 

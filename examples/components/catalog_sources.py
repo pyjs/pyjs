@@ -103,9 +103,9 @@ def catalog_source(component_id: str) -> str:
     if component_id == "combobox":
         return (
             "Combobox(\n"
-            "    ComboboxItem('Python', 'Python'),\n"
-            "    ComboboxItem('JavaScript', 'JavaScript'),\n"
-            "    placeholder='Choose a language...',\n"
+            "    ChoiceItem('Python', 'Python'),\n"
+            "    ChoiceItem('JavaScript', 'JavaScript'),\n"
+            "    label='Language', placeholder='Choose a language...',\n"
             ")"
         )
     if component_id == "command":
@@ -256,8 +256,8 @@ def catalog_source(component_id: str) -> str:
     if component_id == "select":
         return (
             "Select(\n"
-            "    SelectTrigger('Choose a fruit'),\n"
-            "    SelectContent(SelectItem('apple', 'Apple'), SelectItem('pear', 'Pear')),\n"
+            "    ChoiceItem('apple', 'Apple'), ChoiceItem('pear', 'Pear'),\n"
+            "    label='Fruit', placeholder='Choose a fruit',\n"
             ")"
         )
     if component_id == "separator":

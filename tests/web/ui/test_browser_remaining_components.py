@@ -10,7 +10,8 @@ from pyjs.web.events import Event, KeyboardEvent, PointerEvent
 from pyjs.web.ui.calendar import Calendar
 from pyjs.web.ui.carousel import Carousel, CarouselItem
 from pyjs.web.ui.chart import MultiLineChart
-from pyjs.web.ui.combobox import Combobox, ComboboxItem
+from pyjs.web.ui.choice import ChoiceItem
+from pyjs.web.ui.combobox import Combobox
 from pyjs.web.ui.command import Command, CommandItem
 from pyjs.web.ui.context_menu import (
     ContextMenu,
@@ -35,7 +36,7 @@ from pyjs.web.ui.pagination import (
     PaginationPrevious,
 )
 from pyjs.web.ui.resizable import ResizableHandle, ResizablePanel, ResizablePanelGroup
-from pyjs.web.ui.select import Select, SelectContent, SelectItem, SelectTrigger
+from pyjs.web.ui.select import Select
 from pyjs.web.ui.sidebar import Sidebar, SidebarInset, SidebarLayout, SidebarTrigger
 from pyjs.web.ui.slider import Slider
 from pyjs.web.ui.sonner import Toaster
@@ -188,8 +189,8 @@ def test_command_enter_can_submit_instead_of_selecting():
 def test_otp_select_scroller_and_toaster_support_their_core_interactions():
     otp = InputOTP(4)
     select = Select(
-        SelectTrigger("Choose"),
-        SelectContent(SelectItem("apple", "Apple"), SelectItem("pear", "Pear")),
+        ChoiceItem("apple", "Apple"), ChoiceItem("pear", "Pear"),
+        label="Fruit", placeholder="Choose",
     )
     scroller = MessageScroller("One", "Two")
     toaster = Toaster()
@@ -200,13 +201,13 @@ def test_otp_select_scroller_and_toaster_support_their_core_interactions():
     assert require_element(otp, "[data-index='3']").textContent == "4"
 
     select.open()
-    select.select("apple")
-    assert select.selected_value == "apple"
+    select.choose(select.navigation.items[0])
+    assert select.value == "apple"
     assert (
-        require_element(select.trigger.element, "[data-slot=select-value]").textContent
+        select.display.textContent
         == "Apple"
     )
-    assert select.trigger.getAttribute("aria-expanded") == "false"
+    assert select.control.getAttribute("aria-expanded") == "false"
 
     scroller.viewport.scrollTop = 0
     scroller.viewport.style.height = "20px"
@@ -241,8 +242,8 @@ def test_context_menu_combobox_date_picker_and_sidebar_support_core_interactions
         ContextMenuTrigger("Right click"),
         ContextMenuContent(ContextMenuItem("copy", "Copy")),
     )
-    python_item = ComboboxItem("Python", "Python")
-    combobox = Combobox(python_item)
+    python_item = ChoiceItem("Python", "Python")
+    combobox = Combobox(python_item, label="Language")
     calendar = Calendar("July", 2026, selected_day=21)
     date_picker = DatePicker(calendar)
     sidebar_trigger = SidebarTrigger("☰")
@@ -256,7 +257,7 @@ def test_context_menu_combobox_date_picker_and_sidebar_support_core_interactions
 
     combobox.open()
     bubbling_click(python_item.element)
-    assert combobox.selected_value == "Python"
+    assert combobox.value == "Python"
     assert combobox.input.value == "Python"
     assert python_item.getAttribute("aria-selected") == "true"
 

@@ -2638,7 +2638,13 @@ class Element(Node):
 
     def setPointerCapture(self, pointerId: int) -> None: ...
 
-    def toggleAttribute(self, qualifiedName: str, force: bool | None = None) -> bool: ...
+    def toggleAttribute(self, qualifiedName: str, force: bool | None = None) -> bool:
+        present = not self.hasAttribute(qualifiedName) if force is None else force
+        if present:
+            self.setAttribute(qualifiedName, "")
+        else:
+            self.removeAttribute(qualifiedName)
+        return present
 
     def webkitMatchesSelector(self, selectors: str) -> bool: ...
 

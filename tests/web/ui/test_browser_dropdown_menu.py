@@ -8,6 +8,7 @@ from pyjs.web.dom import document
 from pyjs.web.domx import button
 from pyjs.web.events import Event
 from pyjs.web.html import HTMLElement
+from pyjs.web.ui.choice import ChoiceItem
 from pyjs.web.ui.dialog import DialogPanel
 from pyjs.web.ui.dropdown_menu import (
     DropdownMenu,
@@ -22,7 +23,7 @@ from pyjs.web.ui.dropdown_menu import (
     DropdownMenuSubTrigger,
     DropdownMenuTrigger,
 )
-from pyjs.web.ui.select import Select, SelectContent, SelectItem, SelectTrigger
+from pyjs.web.ui.select import Select
 from tests.web.ui.browser import (
     bubbling_click,
     floating_alignment_gap,
@@ -46,22 +47,21 @@ class MenuSelectionCounter:
 
 @js
 def test_select_preserves_initial_value_and_accepts_new_keyboard_choices():
-    first = SelectItem("first", "First")
-    selected = SelectItem("selected", "Selected")
-    menu = Select(SelectTrigger(), SelectContent(first, selected), value="selected")
+    first = ChoiceItem("first", "First")
+    selected = ChoiceItem("selected", "Selected")
+    menu = Select(first, selected, label="Choices", value="selected")
     mount(menu)
-    assert menu.selected_value == "selected"
+    assert menu.value == "selected"
     assert selected.getAttribute("aria-selected") == "true"
-    selected.element.remove()
-    inserted = SelectItem("inserted", "Inserted")
-    menu.content.append(inserted.element)
-    press_key(menu.trigger.element, "ArrowUp")
-    assert document.activeElement is inserted.element
-    press_key(inserted.element, "Enter")
-    assert menu.selected_value == "inserted"
+    inserted = ChoiceItem("inserted", "Inserted")
+    menu.replace_items(first, inserted)
+    press_key(menu.control, "ArrowUp")
+    assert menu.control.getAttribute("aria-activedescendant") == inserted.getAttribute("id")
+    press_key(menu.control, "Enter")
+    assert menu.value == "inserted"
     assert inserted.getAttribute("aria-selected") == "true"
     assert first.getAttribute("aria-selected") == "false"
-    assert menu.trigger.element.textContent == "Inserted▼"
+    assert menu.display.textContent == "Inserted"
     assert not menu.is_open
 
 
@@ -621,6 +621,7 @@ async def test_hydrated_submenu_nested_click_selects():
         DropdownMenuSubContent, document.createElement("dropdown-menu-sub-content")
     )
     panel.setAttribute("data-slot", "dropdown-menu-sub-content")
+    panel.setAttribute("popover", "manual")
     panel.setAttribute("id", "hydrated-sub-panel")
     panel.setAttribute("role", "menu")
     panel.setAttribute("popover", "manual")
@@ -632,6 +633,7 @@ async def test_hydrated_submenu_nested_click_selects():
     sub.append(sub_trigger, panel)
     content = cast(DropdownMenuContent, document.createElement("dropdown-menu-content"))
     content.setAttribute("data-slot", "dropdown-menu-content")
+    content.setAttribute("popover", "manual")
     content.setAttribute("id", "hydrated-dropdown-content")
     content.setAttribute("role", "menu")
     content.setAttribute("popover", "manual")

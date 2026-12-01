@@ -54,9 +54,9 @@ def test_collapsible_and_toggles_store_initial_state_on_the_dom():
     assert collapsible.trigger.getAttribute("aria-controls") == collapsible.content.getAttribute(
         "id"
     )
-    assert collapsible.content.getAttribute("style") == "display: none"
+    assert collapsible.content.element.hasAttribute("hidden")
     assert standalone.is_pressed()
-    assert standalone.getAttribute("data-state") == "on"
+    assert standalone.control.getAttribute("data-state") == "on"
     assert group.current_value() == "center"
     assert group.getAttribute("data-multiple") == "false"
 
