@@ -46,7 +46,7 @@ class RemoteCombobox(Combobox):
         if event.type == "compositionend":
             self._composing = False
         # A final composition/input pair can arrive after Tab dismissed the popup.
-        if not self.input.matches(":focus"):
+        if not self._input_is_active():
             return
         if self._composing or (event.type == "input" and cast(InputEvent, event).isComposing):
             return

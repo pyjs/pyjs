@@ -1,7 +1,7 @@
 from typing import cast
 
 from pyjs import js
-from pyjs.web.dom import Element, document
+from pyjs.web.dom import Document, Element, document
 from pyjs.web.domx import button, div, input, ref, span, tw
 from pyjs.web.events import Event, KeyboardEvent
 from pyjs.web.html import HTMLInputElement
@@ -46,6 +46,11 @@ class Combobox(ChoiceField):
     def input(self) -> HTMLInputElement:
         return cast(HTMLInputElement, self.control)
 
+    def _input_is_active(self) -> bool:
+        field = self.input
+        # Document and ShadowRoot remember the active field even in a background tab.
+        return field.isConnected and cast(Document, field.getRootNode()).activeElement is field
+
     def initialize(self):
         self._editing = False
         super().initialize()
@@ -56,7 +61,7 @@ class Combobox(ChoiceField):
         # Typing before upgrade never fired our input listener. Resume an active
         # search, or reconcile the label if the user already left the field.
         if not self.multiple and self.input.value != (self.input.getAttribute("value") or ""):
-            if self.input.matches(":focus"):
+            if self._input_is_active():
                 self._editing = True
                 self.open()
             else:

@@ -13,7 +13,8 @@
   and keeps the editing caret in place. A loader may reuse its choice items.
   Plain comboboxes keep local filtering.
 - Server-rendered widgets in a shadow root resolve element references within
-  that root. Searchable choices keep focused input through hydration there.
+  that root. Searchable choices preserve the active field's draft when
+  the user switches browser tabs before hydration finishes.
 - Code-split JavaScript pages can extend a class from an earlier bundle of
   the same Python module.
 

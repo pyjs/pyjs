@@ -141,11 +141,15 @@ def test_remote_search_keeps_focus_inside_a_shadow_root(tmp_path):
                 field.select();
             })()""")
             await page.insert_text("south")
+            other = await browser.new_page("about:blank")
+            await other.bring_to_front()
+            assert await page.evaluate("!document.hasFocus() && field.getRootNode().activeElement === field")
             await page.evaluate("document.head.appendChild(Object.assign(document.createElement('script'), {src:'shadow.js'}))")
             await page.wait_for("picker._initialized", "picker hydration")
+            assert await page.evaluate("field.value") == "south"
+            await page.bring_to_front()
             ready = "picker.is_open && field.getAttribute('aria-busy') === 'false'"
             await page.wait_for(ready, "search typed before hydration")
-            assert await page.evaluate("field.value") == "south"
             active = "picker.list.querySelector('[data-highlighted]')?.dataset.value"
             assert await page.evaluate(active) == "s"
             await page.evaluate("field.select()")
