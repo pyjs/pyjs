@@ -1038,7 +1038,12 @@ class Node(EventTarget):
 
     def compareDocumentPosition(self, other: Node) -> int: ...
 
-    def contains(self, other: Node | None) -> bool: ...
+    def contains(self, other: Node | None) -> bool:
+        while other is not None:
+            if other is self:
+                return True
+            other = other.parentNode
+        return False
 
     def getRootNode(self, *, composed: bool = False) -> Node: ...
 
@@ -2580,12 +2585,15 @@ class Element(Node):
     def replaceChildren(self, *nodes: Node | str) -> None:
         parts = _get_parts(self)
         if parts is not None:
-            del parts[_child_offset(parts) :]
+            offset = _child_offset(parts)
+            for index in range(offset, len(parts)):
+                child = parts[index]
+                if isinstance(child, Node) and child.parentNode is self:
+                    child.parentNode = None
+            del parts[offset:]
+        # An override can observe each append and raise after earlier children were added.
         for node in nodes:
             self.append(node)
-
-    def contains(self, node: Node) -> bool:
-        return False
 
     def attachShadow(self, init: ShadowRootInit) -> ShadowRoot: ...
 
