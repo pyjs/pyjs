@@ -134,8 +134,8 @@ def test_build_creates_clean_routes_navigation_assets_and_search(tmp_path):
     assert '"title":"Install"' in search
     assert '"url":"/guide/setup/#install"' in search
     javascript = (output / "_pyjs" / "docs.js").read_text(encoding="utf-8")
-    assert "this.search_input = document.getElementById" in javascript
-    assert "this.search_dialog = document.getElementById" in javascript
+    assert "this.search_input = this.getRootNode().getElementById" in javascript
+    assert "this.search_dialog = this.getRootNode().getElementById" in javascript
     syntax = Node().check_module(javascript)
     assert syntax.returncode == 0, syntax.stderr
     assert (output / "404.html").is_file()
