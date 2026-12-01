@@ -227,9 +227,12 @@ async def test_refresh_distinguishes_display_labels_from_search_drafts():
     for field in [combo, multi]:
         field.input.value = "Tw"
         field.input.dispatchEvent(Event("input"))
+        field.input.setSelectionRange(0, 1, "backward")
         field.replace_items(ChoiceItem("two", "Two updated"), ChoiceItem("new", "New"))
         assert field.is_open
         assert field.input.value == "Tw"
+        assert field.input.selectionStart == 0 and field.input.selectionEnd == 1
+        assert field.input.selectionDirection == "backward"
         assert field.values == (["two"] if field.multiple else [])
         assert len(field.navigation.available()) == 1
         highlighted = field.navigation.current()

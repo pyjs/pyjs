@@ -219,6 +219,9 @@ class ChoiceField(Widget):
         nodes = [
             item.element if isinstance(item, ChoiceItem) else item for item in items
         ]
+        self._replace_options(nodes, key)
+
+    def _replace_options(self, nodes: list[Element], active_key: str | None):
         # Validate before replacing the live options so failed refreshes leave
         # the current selection, navigation and rendered list intact.
         self._read_items(choice_items(*nodes))
@@ -226,7 +229,7 @@ class ChoiceField(Widget):
         self.selection.retain([item.getAttribute("data-value") or ""
                                for item in self.navigation.items])
         self._sync_selection()
-        self._render_replacement(key)
+        self._render_replacement(active_key)
 
     def _render_replacement(self, active_key: str | None):
         self.render_value()

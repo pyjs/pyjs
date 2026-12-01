@@ -4,7 +4,7 @@ from typing import cast
 
 from pyjs import js
 from pyjs.javascript import JSON
-from pyjs.web.dom import AbortController, Element
+from pyjs.web.dom import AbortController, Element, document
 from pyjs.web.domx import span
 from pyjs.web.events import AbortSignal, Event, InputEvent
 from pyjs.web.timers import clearTimeout, setTimeout
@@ -45,6 +45,9 @@ class RemoteCombobox(Combobox):
     def on_input(self, event: Event):
         if event.type == "compositionend":
             self._composing = False
+        # A final composition/input pair can arrive after Tab dismissed the popup.
+        if document.activeElement is not self.input:
+            return
         if self._composing or (event.type == "input" and cast(InputEvent, event).isComposing):
             return
         super().on_input(event)
@@ -85,13 +88,16 @@ class RemoteCombobox(Combobox):
         defaults: list[str] = JSON.parse(self.getAttribute("data-default-values") or "[]")
         retained = defaults + self.values
         results = [row.getAttribute("data-value") for row in rows]
-        # Search results do not invalidate the committed key or the form reset value.
+        # A loader may reuse its option objects. Keep missing form values on
+        # private rows so a retained key can reappear in a later result.
         for item in self.navigation.items:
             key = item.getAttribute("data-value")
-            if key in retained and key not in results:
-                item.setAttribute("hidden", "")
-                rows.append(item)
-        self.replace_items(*rows)
+            if key is not None and key in retained and key not in results:
+                saved = ChoiceItem(key, item.getAttribute("data-label") or key).element
+                saved.setAttribute("hidden", "")
+                rows.append(saved)
+        # A new query has its own ranking. Same-list refreshes use replace_items.
+        self._replace_options(rows, results[0] if results else None)
 
     def _filter_options(self, query: str) -> int:
         # The source may match aliases or rank by relevance, even with no label match.

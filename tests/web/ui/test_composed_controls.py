@@ -60,6 +60,58 @@ def remote_picker():
     return tag("form", DirectorySearch(ChoiceItem("a", "Alpha"), label="Name", name="name", value="a"))
 
 
+@js
+class CachedSearch(RemoteCombobox):
+    debounce_ms = 0
+
+    def initialize(self):
+        self.north = ChoiceItem("n", "North")
+        self.south = ChoiceItem("s", "South")
+        super().initialize()
+
+    async def load_options(self, query: str, signal: AbortSignal) -> list[ChoiceItem]:
+        if query == "duplicate":
+            return [self.south, self.south]
+        if query == "south":
+            return [self.south]
+        if query == "ranked":
+            return [self.south, self.north]
+        return [self.north, self.south]
+
+
+@js
+def cached_picker():
+    return CachedSearch(ChoiceItem("n", "North"), value="n", label="Region")
+
+
+def test_remote_results_can_reuse_and_rerank_choices(tmp_path):
+    path = write_page(tmp_path / "catalog.html", cached_picker)
+
+    async def scenario():
+        async with Browser() as browser:
+            page = await browser.new_page(path.as_uri())
+            await page.wait_for("document.querySelector('cached-search')?._initialized", "hydration")
+            picker = ChoiceView(page, "Region")
+            north, south = ChoiceOption("n", "North"), ChoiceOption("s", "South")
+            ready = '[role=combobox][aria-busy=false]'
+            await picker.open()
+            await page.wait_for_selector(ready)
+            assert await picker.options() == [north, south]
+            await page.fill('[role=combobox]', "duplicate")
+            await page.wait_for_text('[role=status]', "could not be loaded")
+            assert await picker.options() == [north, south]
+            for query, expected in [("south", [south]), ("", [north, south]),
+                                    ("ranked", [south, north])]:
+                await page.fill('[role=combobox]', query)
+                await page.wait_for_selector(ready)
+                assert await picker.options() == expected
+            await page.press("Enter")
+            assert await picker.selected_values() == ["s"]
+            assert not page.exceptions, page.exceptions
+
+    asyncio.run(scenario())
+
+
 def test_unused_controls_stay_out_of_simple_bundles():
     plain, _ = bundle(plain_popover, include_main=True, call_main=False)
     described, _ = bundle(described_popover, include_main=True, call_main=False)
@@ -152,9 +204,17 @@ def test_remote_search_cancellation_composition_and_committed_value(tmp_path):
             assert await page.evaluate("field.value") == "Alpha"
             await page.press("ArrowDown")
             await page.wait_for("requests.length === 4", "retry on reopen")
-            await page.evaluate("picker.remove(); requests[3].reply('After disconnect')")
+            await page.evaluate("field.dispatchEvent(new CompositionEvent('compositionstart'))")
+            await page.press("Tab")
+            assert await page.evaluate("document.activeElement !== field && !picker.is_open")
+            await page.evaluate("""field.dispatchEvent(new CompositionEvent('compositionend'));
+                field.dispatchEvent(new InputEvent('input', {inputType:'insertCompositionText'}))""")
+            assert not await page.evaluate("picker.is_open")
+            await page.click('[role=combobox]')
+            await page.wait_for("requests.length === 5", "fresh request")
+            await page.evaluate("picker.remove(); requests[4].reply('After disconnect')")
             await page.wait_for_frames()
-            assert await page.evaluate("requests[3].signal.aborted")
+            assert await page.evaluate("requests[3].signal.aborted && requests[4].signal.aborted")
             assert not page.exceptions, page.exceptions
     asyncio.run(scenario())
 

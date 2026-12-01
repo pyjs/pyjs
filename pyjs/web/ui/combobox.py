@@ -11,6 +11,8 @@ from pyjs.web.ui.collection import filter_items
 
 @js
 class Combobox(ChoiceField):
+    _preserve_draft = False
+
     def __init__(self, *items: ChoiceItem | Element, label: str,
                  placeholder: str = "Search options...", name: str = "",
                  value: str | None = None, required: bool = False,
@@ -61,9 +63,11 @@ class Combobox(ChoiceField):
                 self.render_value()
 
     def render_value(self):
-        self._editing = False
-        self.input.value = self.label_for(self.selection.values[0]) if self.selection.values else ""
-        self.input.setAttribute("value", self.input.value)
+        label = self.label_for(self.selection.values[0]) if self.selection.values else ""
+        if not self._preserve_draft:
+            self._editing = False
+            self.input.value = label
+        self.input.setAttribute("value", label)
         self._sync_clear()
 
     def _sync_clear(self):
@@ -133,14 +137,15 @@ class Combobox(ChoiceField):
             super().keydown(event)
 
     def _render_replacement(self, active_key: str | None):
-        draft = self.input.value
-        editing = self._editing
-        searching = editing or self.multiple or draft != (self.input.getAttribute("value") or "")
-        self.render_value()
+        # Refresh custom renderers and committed labels without rewriting the
+        # editable value. Writing it and restoring it loses the native selection.
+        self._preserve_draft = self.is_open and (
+            self._editing or self.multiple or self.input.value != (self.input.getAttribute("value") or ""))
+        try:
+            self.render_value()
+        finally:
+            self._preserve_draft = False
         if self.is_open:
-            if searching:
-                self._editing = editing
-                self.input.value = draft
             self.filter_items(active_key)
 
     def clear_clicked(self, event: Event):
@@ -186,7 +191,8 @@ class MultiCombobox(Combobox):
         self.chips.addEventListener("click", self.chip_clicked)
 
     def render_value(self):
-        self.input.value = ""
+        if not self._preserve_draft:
+            self.input.value = ""
         self._sync_clear()
         self.chips.toggleAttribute("hidden", not self.selection.values)
         self.chips.replaceChildren(*[
@@ -196,7 +202,7 @@ class MultiCombobox(Combobox):
                  button({"type": "button", "aria-label": "Remove " + self.label_for(value),
                          "data-chip-remove": value}, "×"))
             for value in self.selection.values])
-        if self.is_open:
+        if self.is_open and not self._preserve_draft:
             self.filter_items()
 
     def chip_clicked(self, event: Event):

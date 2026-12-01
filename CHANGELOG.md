@@ -9,7 +9,9 @@
   A modal dialog still owns popups opened inside it.
 - Subclass `RemoteCombobox` and implement `load_options(query, signal)` for
   asynchronous suggestions. The control waits for committed input and
-  discards superseded requests. Plain comboboxes keep local filtering.
+  discards superseded requests. Each result list follows the loader's order
+  and keeps the editing caret in place. A loader may reuse its choice items.
+  Plain comboboxes keep local filtering.
 - Code-split JavaScript pages can extend a class from an earlier bundle of
   the same Python module.
 
