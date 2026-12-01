@@ -71,12 +71,14 @@ class Tooltip(Widget):
                 ids.append(existing_id)
         ids.append(content_id)
         target.setAttribute("aria-describedby", " ".join(ids))
+        owners = (target.getAttribute("data-tooltip-for") or "").split()
+        owners.append(self.get_component_id())
+        target.setAttribute("data-tooltip-for", " ".join(owners))
 
     def initialize(self):
-        # The same ARIA relationship locates the anchor after SSR without
-        # assigning a second hydration ID to another component's button.
-        content_id = self.content.getAttribute("id") or ""
-        self.anchor = require_element(self, '[aria-describedby~="' + content_id + '"]')
+        # Other controls can share the description, and a composite can own
+        # the button's hydration ID. Recover the exact constructor argument.
+        self.anchor = require_element(self, '[data-tooltip-for~="' + self.get_component_id() + '"]')
         self.is_open = False
         self.is_hovered = False
         self.has_focus = False

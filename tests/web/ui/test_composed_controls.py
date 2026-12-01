@@ -25,7 +25,11 @@ def plain_popover():
 @js
 def described_popover():
     popup = plain_popover()
-    return Tooltip(popup, TooltipContent("Show details"), anchor=popup.trigger.element)
+    tooltip = Tooltip(popup, TooltipContent("Show details"), anchor=popup.trigger.element)
+    # Both the group and button use the description. Only the button opens it.
+    popup.setAttribute("role", "group")
+    popup.setAttribute("aria-describedby", popup.trigger.getAttribute("aria-describedby") or "")
+    return tooltip
 
 
 @js
