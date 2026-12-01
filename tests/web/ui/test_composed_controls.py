@@ -123,6 +123,42 @@ def test_unused_controls_stay_out_of_simple_bundles():
     assert "new AbortController(" in remote and "new AbortController(" not in local
 
 
+def test_remote_search_keeps_focus_inside_a_shadow_root(tmp_path):
+    path = write_page(tmp_path / "shadow.html", cached_picker)
+    path.write_text(path.read_text().replace('<script src="shadow.js"></script>', ''))
+
+    async def scenario():
+        async with Browser() as browser:
+            page = await browser.new_page(path.as_uri())
+            assert not await page.evaluate("Boolean(customElements.get('cached-search'))")
+            await page.evaluate("""(() => {
+                window.picker = document.querySelector('cached-search');
+                const host = document.body.appendChild(document.createElement('div'));
+                host.attachShadow({mode:'open'}).append(picker);
+                window.field = picker.querySelector('[role=combobox]');
+                document.body.appendChild(document.createElement('input')).id = field.id;
+                field.focus();
+                field.select();
+            })()""")
+            await page.insert_text("south")
+            await page.evaluate("document.head.appendChild(Object.assign(document.createElement('script'), {src:'shadow.js'}))")
+            await page.wait_for("picker._initialized", "picker hydration")
+            ready = "picker.is_open && field.getAttribute('aria-busy') === 'false'"
+            await page.wait_for(ready, "search typed before hydration")
+            assert await page.evaluate("field.value") == "south"
+            active = "picker.list.querySelector('[data-highlighted]')?.dataset.value"
+            assert await page.evaluate(active) == "s"
+            await page.evaluate("field.select()")
+            await page.insert_text("north")
+            await page.wait_for(ready + " && " + active + " === 'n'", "new search in shadow root")
+            await page.press("Tab")
+            assert not await page.evaluate("field.matches(':focus')")
+            await page.evaluate("field.dispatchEvent(new CompositionEvent('compositionend'))")
+            assert not await page.evaluate("picker.is_open")
+            assert not page.exceptions, page.exceptions
+    asyncio.run(scenario())
+
+
 def test_shared_tooltip_buttons_after_hydration(tmp_path):
     path = write_page(tmp_path / "details.html", described_pair)
 

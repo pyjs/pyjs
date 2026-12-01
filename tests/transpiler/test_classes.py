@@ -1088,8 +1088,8 @@ def test_generated_creation_and_hydration_calls_retain_their_methods():
             _hydrate() {
                 super._hydrate();
                 const self_id = this.get_data('self-id');
-                this.field = new Field()._hydrate(document.getElementById(self_id+'-field'));
-                this.graph = document.getElementById(self_id+'-graph');
+                this.field = new Field()._hydrate(this.getRootNode().getElementById(self_id+'-field'));
+                this.graph = this.getRootNode().getElementById(self_id+'-graph');
             }
         }
         customElements.define('pyjs-panel', Panel)
@@ -1134,7 +1134,7 @@ def test_hydration_retains_refs_wrapped_in_static_casts():
             _hydrate() {
                 super._hydrate();
                 const self_id = this.get_data('self-id');
-                this.field = document.getElementById(self_id+'-field');
+                this.field = this.getRootNode().getElementById(self_id+'-field');
             }
         }
         customElements.define('pyjs-panel', Panel)

@@ -56,7 +56,7 @@ class Combobox(ChoiceField):
         # Typing before upgrade never fired our input listener. Resume an active
         # search, or reconcile the label if the user already left the field.
         if not self.multiple and self.input.value != (self.input.getAttribute("value") or ""):
-            if document.activeElement is self.input:
+            if self.input.matches(":focus"):
                 self._editing = True
                 self.open()
             else:

@@ -4,7 +4,7 @@ from typing import cast
 
 from pyjs import js
 from pyjs.javascript import JSON
-from pyjs.web.dom import AbortController, Element, document
+from pyjs.web.dom import AbortController, Element
 from pyjs.web.domx import span
 from pyjs.web.events import AbortSignal, Event, InputEvent
 from pyjs.web.timers import clearTimeout, setTimeout
@@ -46,7 +46,7 @@ class RemoteCombobox(Combobox):
         if event.type == "compositionend":
             self._composing = False
         # A final composition/input pair can arrive after Tab dismissed the popup.
-        if document.activeElement is not self.input:
+        if not self.input.matches(":focus"):
             return
         if self._composing or (event.type == "input" and cast(InputEvent, event).isComposing):
             return

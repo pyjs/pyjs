@@ -12,6 +12,8 @@
   discards superseded requests. Each result list follows the loader's order
   and keeps the editing caret in place. A loader may reuse its choice items.
   Plain comboboxes keep local filtering.
+- Server-rendered widgets in a shadow root resolve element references within
+  that root. Searchable choices keep focused input through hydration there.
 - Code-split JavaScript pages can extend a class from an earlier bundle of
   the same Python module.
 
