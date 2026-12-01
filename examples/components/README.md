@@ -108,6 +108,23 @@ overlap. Applications own persistence, domain rules and richer controls.
 Static documentation keeps its specialized DSL and renderer, sharing boundary
 and arrowhead geometry through `pyjs.ui.diagram_geometry`.
 
+### Android diagrams
+
+Run the native decision-tree example on a named development emulator:
+
+```sh
+python -m pyjs_examples.components.diagram_android --avd YOUR_AVD
+```
+
+`pyjs.android.diagram.DiagramView` accepts a `DiagramEditor` through
+`configure(editor)`. Drag a node to move it, drag the background to pan, or
+pinch to zoom. A cancelled drag never commits its preview. Subclass the view
+to capture pending text before interaction or observe selection and graph
+changes. Toolbar commands, label inputs and persistence belong to the app.
+Use `draw_diagram` directly for a thumbnail without touch handling. The
+native renderer draws single-line labels within fixed node bounds; HTML
+custom nodes and keyboard node navigation are web features.
+
 ### Read-only diagrams and custom nodes
 
 Use `DiagramView` from `pyjs.web.ui.diagram_view` for a permanently read-only

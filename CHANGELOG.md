@@ -36,6 +36,9 @@
   on removal or closing the dialog. `place_floating` replaces
   `calculate_floating_position`; reusable geometry lives in `pyjs.ui.floating`.
 
+- Android apps can display and edit portable diagrams on a native Canvas,
+  with node dragging, panning, pinch zoom and cancellable drag previews.
+
 - JVM and Android model JSON validators reuse fixed schema pattern tables
   across records instead of decoding them on every validation.
 
