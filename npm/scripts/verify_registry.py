@@ -16,6 +16,19 @@ else:
     from release import package_manifest, verified_archive
 
 
+def tarball_digest(source):
+    digest = hashlib.sha512()
+    received = 0
+    for block in iter(lambda: source.read(256 * 1024), b""):
+        digest.update(block)
+        received += len(block)
+    # Bounded HTTPResponse reads may return EOF without raising IncompleteRead.
+    length = source.headers.get("Content-Length")
+    if length is not None and not source.chunked and received < int(length):
+        raise ConnectionError(f"Tarball download ended after {received} of {length} bytes")
+    return digest.digest()
+
+
 def verify_registry(archive: Path, *, attempts=40, interval=15):
     manifest = package_manifest(archive)
     package, version = manifest["name"], manifest["version"]
@@ -33,7 +46,7 @@ def verify_registry(archive: Path, *, attempts=40, interval=15):
                     metadata["dist"]["tarball"]) != (package, version, integrity, tarball):
                 raise ValueError(f"Registry metadata differs from the tested archive: {label}")
             with urlopen(tarball, timeout=30) as source:
-                actual = hashlib.file_digest(source, "sha512").digest()
+                actual = tarball_digest(source)
             if digest != actual:
                 raise ValueError(f"Registry tarball checksum mismatch: {label}")
             print(f"Verified registry tarball for {label}")

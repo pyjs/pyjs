@@ -5,6 +5,8 @@ import json
 import shutil
 import subprocess
 import tarfile
+from http.client import HTTPResponse
+from unittest.mock import Mock
 from urllib.error import HTTPError
 
 import pytest
@@ -291,7 +293,7 @@ def test_public_workflow_builds_and_gates_every_runtime():
 
 
 @pytest.mark.parametrize("case", [
-    "propagation", "wrong-integrity", "wrong-bytes", "missing", "forbidden",
+    "propagation", "interrupted", "wrong-integrity", "wrong-bytes", "missing", "forbidden",
 ])
 def test_registry_checks_public_metadata_and_tarball(tmp_path, monkeypatch, case):
     name = "@pyjsdev/cli-linux-arm64"
@@ -316,12 +318,23 @@ def test_registry_checks_public_metadata_and_tarball(tmp_path, monkeypatch, case
         if (case in ("missing", "forbidden")
                 or case == "propagation" and len(requests) in (1, 3)):
             raise HTTPError(url, 403 if case == "forbidden" else 404, "unavailable", {}, None)
-        return io.BytesIO({metadata_url: metadata, tarball: b"other" if case == "wrong-bytes" else blob}[url])
+        body = {metadata_url: metadata, tarball: b"other" if case == "wrong-bytes" else blob}[url]
+        header = f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+        if case == "interrupted" and requests == [metadata_url, tarball]:
+            body = body[:len(body) // 2]
+        socket = Mock()
+        socket.makefile.return_value = io.BytesIO(header + body)
+        response = HTTPResponse(socket)
+        response.begin()
+        return response
 
     monkeypatch.setattr(verify_registry, "urlopen", get)
     if case == "propagation":
         verify_registry.verify_registry(archive, attempts=3, interval=0)
         assert requests == [metadata_url, metadata_url, tarball, metadata_url, tarball]
+    elif case == "interrupted":
+        verify_registry.verify_registry(archive, attempts=2, interval=0)
+        assert requests == [metadata_url, tarball] * 2
     elif case == "missing":
         with pytest.raises(RuntimeError, match="verification exhausted"):
             verify_registry.verify_registry(archive, attempts=3, interval=0)
