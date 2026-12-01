@@ -165,9 +165,11 @@ def test_remote_picker_with_android_ime(pyjs_android_browser_avd, tmp_path):
             page = await browser.new_page(local)
             await page.wait_for("document.querySelector('directory-search')?._initialized", "hydration")
             await page.evaluate("""(() => {
-                window.asked = [];
+                window.events = [];
+                for (const type of ['compositionstart', 'compositionend'])
+                    document.addEventListener(type, () => events.push(type), true);
                 const fetch = window.fetch.bind(window);
-                window.fetch = (url, init) => { asked.push(url); return fetch(url, init); };
+                window.fetch = (url, init) => { events.push(url); return fetch(url, init); };
             })()""")
             picker = ChoiceView(page, "Name", activate=lambda selector: browser.tap(page, selector))
             await picker.open()
@@ -175,13 +177,18 @@ def test_remote_picker_with_android_ime(pyjs_android_browser_avd, tmp_path):
             await page.wait_for_text('[role=listbox]', 'Result')
             await page.evaluate("document.activeElement.select()")
             await page.session.send("Input.imeSetComposition", {
-                "text": "東京", "selectionStart": 2, "selectionEnd": 2,
+                "text": "東", "selectionStart": 1, "selectionEnd": 1,
             })
             await page.wait_for_frames(3)
-            assert await page.evaluate("asked") == ["/search?q="]
+            # Android may already have committed the preedit. Replace the field
+            # in either case and check requests against the actual IME events.
+            await page.evaluate("document.activeElement.select()")
             await page.insert_text("東京")
-            await page.wait_for("asked.length === 2", "IME commit")
+            await page.wait_for("events.includes('/search?q=東京')", "final query")
             await picker.choose("東京", options=[ChoiceOption("東京", "Result")])
+            events = await page.evaluate("events")
+            assert events[:3] == ["/search?q=", "compositionstart", "compositionend"]
+            assert events[3:] in (["/search?q=東京"], ["/search?q=東", "/search?q=東京"])
             assert await page.evaluate("new FormData(document.querySelector('form')).get('name')") == "東京"
             await page.evaluate("document.querySelector('form').reset()")
             assert await picker.selected_values() == ["a"]
