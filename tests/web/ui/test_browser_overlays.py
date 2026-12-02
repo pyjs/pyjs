@@ -165,23 +165,23 @@ def test_tooltip_opens_for_hover_and_focus_and_closes_on_escape():
     tooltip = Tooltip(TooltipTrigger("?"), TooltipContent("More information"))
     mount(tooltip)
 
-    assert tooltip.trigger.getAttribute("aria-describedby") == tooltip.content.getAttribute("id")
+    assert tooltip.anchor.getAttribute("aria-describedby") == tooltip.content.getAttribute("id")
 
-    tooltip.trigger.element.dispatchEvent(Event("mouseenter"))
+    tooltip.anchor.dispatchEvent(Event("mouseenter"))
     assert tooltip.is_open
     assert tooltip.content.getAttribute("data-state") == "open"
 
-    tooltip.trigger.element.dispatchEvent(Event("mouseleave"))
+    tooltip.anchor.dispatchEvent(Event("mouseleave"))
     assert not tooltip.is_open
 
-    tooltip.trigger.element.dispatchEvent(Event("focus"))
+    tooltip.anchor.dispatchEvent(Event("focus"))
     assert tooltip.is_open
-    tooltip.trigger.element.dispatchEvent(Event("mouseleave"))
+    tooltip.anchor.dispatchEvent(Event("mouseleave"))
     assert tooltip.is_open
-    tooltip.trigger.element.dispatchEvent(Event("blur"))
+    tooltip.anchor.dispatchEvent(Event("blur"))
     assert not tooltip.is_open
 
-    tooltip.trigger.element.dispatchEvent(Event("focus"))
+    tooltip.anchor.dispatchEvent(Event("focus"))
     press_key(document, "Escape")
     assert not tooltip.is_open
 
@@ -194,12 +194,12 @@ def test_tooltip_preserves_descriptions_and_dismisses_on_trigger_click():
     mount(tooltip)
 
     expected_description = "existing " + tooltip.content.get_component_id() + "-content"
-    assert tooltip.trigger.getAttribute("aria-describedby") == expected_description
+    assert tooltip.anchor.getAttribute("aria-describedby") == expected_description
 
-    tooltip.trigger.element.dispatchEvent(Event("mouseenter"))
+    tooltip.anchor.dispatchEvent(Event("mouseenter"))
     assert tooltip.is_open
 
-    cast(HTMLElement, tooltip.trigger.element).click()
+    cast(HTMLElement, tooltip.anchor).click()
     assert not tooltip.is_open
 
 

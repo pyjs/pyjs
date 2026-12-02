@@ -21,7 +21,7 @@ from pyjs.python import (
 )
 from pyjs.tooling.npm import collect_npm_imports, module_npm_imports
 from pyjs.web.dom import Element as DOMElement
-from pyjs.web.domx import ContextProxy, CustomElement, ProxyElement
+from pyjs.web.domx import CustomElement, ProxyElement
 
 from .sourcemap import (
     GeneratedScope,
@@ -3354,16 +3354,16 @@ class HydrateGenerator(ast.NodeVisitor):
             self.add_self_id(target.value)
             self.fill()
             self.transpiler.traverse(target)
+            # Hydration IDs belong to the connected widget's document or shadow root.
+            lookup = f"this.getRootNode().getElementById(self_id+'-{target.attr}')"
             if issubclass(reference.obj.py_cls, DOMElement):
-                self.write(f" = document.getElementById(self_id+'-{target.attr}');")
-            elif issubclass(reference.obj.py_cls, ProxyElement):
+                self.write(f" = {lookup};")
+            else:
                 self.write(
                     " = new "
                     f"{getattr(reference, 'hydration_type_alias', javascript_identifier(reference.obj.name))}()"
-                    f"._hydrate(document.getElementById(self_id+'-{target.attr}'));"
+                    f"._hydrate({lookup});"
                 )
-            elif issubclass(node.value.obj.py_cls, ContextProxy):
-                self.write(f" = document.getElementById(self_id+'-{target.attr}');")
 
     def visit_Expr(self, node: ast.Expr):
         if isinstance(node.value, ast.Call):

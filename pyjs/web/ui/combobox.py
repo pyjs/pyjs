@@ -1,7 +1,7 @@
 from typing import cast
 
 from pyjs import js
-from pyjs.web.dom import Element, document
+from pyjs.web.dom import Document, Element, document
 from pyjs.web.domx import button, div, input, ref, span, tw
 from pyjs.web.events import Event, KeyboardEvent
 from pyjs.web.html import HTMLInputElement
@@ -11,6 +11,8 @@ from pyjs.web.ui.collection import filter_items
 
 @js
 class Combobox(ChoiceField):
+    _preserve_draft = False
+
     def __init__(self, *items: ChoiceItem | Element, label: str,
                  placeholder: str = "Search options...", name: str = "",
                  value: str | None = None, required: bool = False,
@@ -44,6 +46,11 @@ class Combobox(ChoiceField):
     def input(self) -> HTMLInputElement:
         return cast(HTMLInputElement, self.control)
 
+    def _input_is_active(self) -> bool:
+        field = self.input
+        # Document and ShadowRoot remember the active field even in a background tab.
+        return field.isConnected and cast(Document, field.getRootNode()).activeElement is field
+
     def initialize(self):
         self._editing = False
         super().initialize()
@@ -54,16 +61,18 @@ class Combobox(ChoiceField):
         # Typing before upgrade never fired our input listener. Resume an active
         # search, or reconcile the label if the user already left the field.
         if not self.multiple and self.input.value != (self.input.getAttribute("value") or ""):
-            if document.activeElement is self.input:
+            if self._input_is_active():
                 self._editing = True
                 self.open()
             else:
                 self.render_value()
 
     def render_value(self):
-        self._editing = False
-        self.input.value = self.label_for(self.selection.values[0]) if self.selection.values else ""
-        self.input.setAttribute("value", self.input.value)
+        label = self.label_for(self.selection.values[0]) if self.selection.values else ""
+        if not self._preserve_draft:
+            self._editing = False
+            self.input.value = label
+        self.input.setAttribute("value", label)
         self._sync_clear()
 
     def _sync_clear(self):
@@ -91,22 +100,23 @@ class Combobox(ChoiceField):
             self.input.focus()
             self.open()
 
-    def filter_items(self):
+    def filter_items(self, active_key: str | None = None):
         query = self.input.value
         value = None if self.multiple else self.value
         matches_selection = value is not None and query == self.input.getAttribute("value")
         if matches_selection and not self._editing:
             query = ""
+        count = self._filter_options(query)
+        self.status.toggleAttribute("hidden", count > 0 and not self.status.hasAttribute("data-message"))
+        if self.is_open:
+            if active_key is None and matches_selection and self._editing:
+                active_key = value
+            self._highlight_key(active_key)
+
+    def _filter_options(self, query: str) -> int:
         count = filter_items(self.navigation.items, query, ["data-label", "data-value"])
         filter_choice_groups(self.list)
-        self.status.toggleAttribute("hidden", count > 0 and not self.status.hasAttribute("data-message"))
-        index = 0
-        if matches_selection and self._editing:
-            for position, item in enumerate(self.navigation.available()):
-                if item.getAttribute("data-value") == value:
-                    index = position
-                    break
-        self.highlight(index)
+        return count
 
     def set_status(self, content: Element | None = None, *, busy: bool = False):
         """Show loading/error content beside the options without replacing the input."""
@@ -119,7 +129,8 @@ class Combobox(ChoiceField):
             self.status.textContent = "No results found."
         else:
             self.status.replaceChildren(content)
-        self.filter_items()
+        self.status.toggleAttribute("hidden", content is None and any(
+            not item.hasAttribute("hidden") for item in self.navigation.items))
 
     def on_input(self, event: Event):
         self._editing = True
@@ -130,19 +141,17 @@ class Combobox(ChoiceField):
         if event.key != "Home" and event.key != "End" and not event.isComposing:
             super().keydown(event)
 
-    def replace_items(self, *items: ChoiceItem | Element):
-        """Keep an open search draft while dropping selections absent from new items."""
-        draft = self.input.value
-        selected = self.values
-        label = self.label_for(selected[0]) if selected else None
-        editing = self._editing
-        searching = editing or self.multiple or draft != label
-        super().replace_items(*items)
-        if self.is_open and searching:
-            self._editing = editing
-            self.input.value = draft
+    def _render_replacement(self, active_key: str | None):
+        # Refresh custom renderers and committed labels without rewriting the
+        # editable value. Writing it and restoring it loses the native selection.
+        self._preserve_draft = self.is_open and (
+            self._editing or self.multiple or self.input.value != (self.input.getAttribute("value") or ""))
+        try:
+            self.render_value()
+        finally:
+            self._preserve_draft = False
         if self.is_open:
-            self.filter_items()
+            self.filter_items(active_key)
 
     def clear_clicked(self, event: Event):
         event.preventDefault()
@@ -187,7 +196,8 @@ class MultiCombobox(Combobox):
         self.chips.addEventListener("click", self.chip_clicked)
 
     def render_value(self):
-        self.input.value = ""
+        if not self._preserve_draft:
+            self.input.value = ""
         self._sync_clear()
         self.chips.toggleAttribute("hidden", not self.selection.values)
         self.chips.replaceChildren(*[
@@ -197,7 +207,7 @@ class MultiCombobox(Combobox):
                  button({"type": "button", "aria-label": "Remove " + self.label_for(value),
                          "data-chip-remove": value}, "×"))
             for value in self.selection.values])
-        if self.is_open:
+        if self.is_open and not self._preserve_draft:
             self.filter_items()
 
     def chip_clicked(self, event: Event):

@@ -142,12 +142,12 @@ class ChoiceField(Widget):
     def _read_items(self, rows: list[HTMLElement] | None = None):
         if rows is None:
             rows = choice_items(self.list)
-        keys: list[str] = []
+        keys: set[str] = set()
         for item in rows:
             key = item.getAttribute("data-value") or ""
             if key in keys:
                 raise ValueError("Duplicate choice value: " + key)
-            keys.append(key)
+            keys.add(key)
         for index, item in enumerate(rows):
             item.setAttribute("id", self.get_component_id() + "-choice-" + str(index + 1))
         self.navigation = ListNavigation(rows)
@@ -213,9 +213,15 @@ class ChoiceField(Widget):
                 "Choose an option" if missing else "", self.control)
 
     def replace_items(self, *items: ChoiceItem | Element):
+        """Refresh options, keeping the active key if it is still navigable."""
+        active = self.list.querySelector("[data-choice][data-highlighted]") if self.is_open else None
+        key = active.getAttribute("data-value") if active is not None else None
         nodes = [
             item.element if isinstance(item, ChoiceItem) else item for item in items
         ]
+        self._replace_options(nodes, key)
+
+    def _replace_options(self, nodes: list[Element], active_key: str | None):
         # Validate before replacing the live options so failed refreshes leave
         # the current selection, navigation and rendered list intact.
         self._read_items(choice_items(*nodes))
@@ -223,9 +229,20 @@ class ChoiceField(Widget):
         self.selection.retain([item.getAttribute("data-value") or ""
                                for item in self.navigation.items])
         self._sync_selection()
+        self._render_replacement(active_key)
+
+    def _render_replacement(self, active_key: str | None):
         self.render_value()
         if self.is_open:
-            self.highlight(0)
+            self._highlight_key(active_key)
+
+    def _highlight_key(self, key: str | None):
+        if key is not None:
+            for index, item in enumerate(self.navigation.available()):
+                if item.getAttribute("data-value") == key:
+                    self.highlight(index)
+                    return
+        self.highlight(0)
 
     def formResetCallback(self):
         self.close()

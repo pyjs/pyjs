@@ -10,6 +10,19 @@ from pyjs.web.events import Event
 from pyjs.web.html import HTMLSelectElement
 
 
+def test_ssr_containment_tracks_removed_and_replaced_descendants():
+    leaf = div()
+    branch = div(leaf)
+    root = div(branch)
+    assert root.contains(root) and root.contains(leaf)
+    assert not leaf.contains(root) and not root.contains(None)
+    root.replaceChildren("placeholder")
+    assert not root.contains(leaf) and branch.contains(leaf)
+    root.append(branch)
+    branch.remove()
+    assert not root.contains(leaf)
+
+
 @js
 def toggle_attribute_contract():
     element = div()

@@ -180,6 +180,40 @@ async def test_keyboard_search_and_replacement_preserve_distinct_selection():
 
 @pytest.mark.pyjs_web
 @js
+async def test_refresh_keeps_keyboard_choice_by_key_after_reorder():
+    for field in [
+        Select(ChoiceItem("", "All"), ChoiceItem("y", "Yellow"), label="Color", value="y"),
+        Combobox(ChoiceItem("", "All"), ChoiceItem("y", "Yellow"), label="Color", value="y"),
+    ]:
+        mount(field)
+        await wait_for_frames()
+        field.control.focus()
+        press_key(field.control, "ArrowDown")
+        press_key(field.control, "ArrowDown")
+        updated = ChoiceItem("y", "Renamed")
+        field.replace_items(ChoiceItem("", "All"), ChoiceItem("r", "Renamed"), updated)
+        if isinstance(field, Combobox):
+            field.set_status(span("Updating"), busy=True)
+            field.set_status()
+        assert field.control.getAttribute("aria-activedescendant") == updated.getAttribute("id")
+        press_key(field.control, "Enter")
+        assert field.value == "y"
+        assert not field.is_open
+
+        field.open()
+        field.replace_items(ChoiceItem("y", "Yellow"), ChoiceItem("", "All"))
+        press_key(field.control, "Enter")
+        assert field.value == ""
+
+        field.open()
+        press_key(field.control, "ArrowDown")
+        field.replace_items(ChoiceItem("", "All", disabled=True), ChoiceItem("r", "Red"))
+        press_key(field.control, "Enter")
+        assert field.value == "r"
+
+
+@pytest.mark.pyjs_web
+@js
 async def test_refresh_distinguishes_display_labels_from_search_drafts():
     combo = Combobox(ChoiceItem("one", "One"), ChoiceItem("two", "Two"),
                      label="Search", value="one")
@@ -193,9 +227,12 @@ async def test_refresh_distinguishes_display_labels_from_search_drafts():
     for field in [combo, multi]:
         field.input.value = "Tw"
         field.input.dispatchEvent(Event("input"))
+        field.input.setSelectionRange(0, 1, "backward")
         field.replace_items(ChoiceItem("two", "Two updated"), ChoiceItem("new", "New"))
         assert field.is_open
         assert field.input.value == "Tw"
+        assert field.input.selectionStart == 0 and field.input.selectionEnd == 1
+        assert field.input.selectionDirection == "backward"
         assert field.values == (["two"] if field.multiple else [])
         assert len(field.navigation.available()) == 1
         highlighted = field.navigation.current()

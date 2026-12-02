@@ -66,7 +66,7 @@ def test_single_search_displays_the_key_that_will_be_submitted(tmp_path):
         path = write_page(tmp_path / "draft.html", draft_page)
         async with Browser() as browser:
             page = await browser.new_page(path.as_uri())
-            await page.wait_for("document.querySelector('[name=reviewer]')._initialized", "picker hydration")
+            await page.wait_for("document.querySelector('[name=reviewer]')?._initialized", "picker hydration")
             field = '[role="combobox"]'
             submission = 'new FormData(document.querySelector("form")).get("reviewer")'
             for action in ("Escape", "Tab", "outside focus", "outside click"):
@@ -120,7 +120,7 @@ def test_form_hydration_preserves_submission_and_uncommitted_search(tmp_path):
                 if action == "leave-before-hydration":
                     await page.evaluate('document.querySelector("button[type=submit]").focus()')
                 await page.evaluate(source)
-                await page.wait_for('document.querySelector("multi-combobox")._initialized',
+                await page.wait_for('document.querySelector("multi-combobox")?._initialized',
                                     "form hydration")
                 assert await page.evaluate(values) == expected
                 assert await page.evaluate('document.querySelectorAll("input[type=hidden]:enabled").length') == 0
@@ -158,7 +158,7 @@ def test_removed_choices_release_global_listeners_and_detached_trees(tmp_path):
     async def scenario():
         async with Browser() as browser:
             page = await browser.new_page(path.as_uri())
-            await page.wait_for('document.querySelector("multi-combobox")._initialized',
+            await page.wait_for('document.querySelector("multi-combobox")?._initialized',
                                 'form hydration')
             await page.evaluate('document.querySelector("form").remove(); window.fields = []')
             for _ in range(3):
@@ -283,7 +283,7 @@ def test_form_attributes_and_external_label_follow_the_live_control(tmp_path):
     async def scenario():
         async with Browser() as browser:
             page = await browser.new_page(path.as_uri())
-            await page.wait_for('document.querySelector("multi-combobox")._initialized',
+            await page.wait_for('document.querySelector("multi-combobox")?._initialized',
                                 'form hydration')
             await page.evaluate('''(() => {
                 const field = document.querySelector('pyjs-select');

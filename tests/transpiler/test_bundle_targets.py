@@ -488,3 +488,56 @@ def page():
     with pytest.raises(CompilationError, match='constructor-local values'):
         bundle_targets_with_source_maps((BundleTarget('form', module.application),
                                          BundleTarget('form.page', module.page, 'form')))
+
+
+def test_lazy_bundle_imports_its_base_class_from_the_parent(tmp_path):
+    module = create_module("""
+from pyjs import js
+from pyjs.web.domx import CustomElement
+
+@js
+class BaseError(RuntimeError):
+    pass
+
+@js
+class DetailError(BaseError):
+    pass
+
+@js
+class Root(CustomElement):
+    def initialize(self):
+        raise BaseError("root")
+
+@js
+class Detail(CustomElement):
+    def initialize(self):
+        raise DetailError("detail")
+
+@js
+def root():
+    return Root()
+
+@js
+def detail():
+    return Detail()
+""", "errors.py", "errors")
+    bundles, _ = bundle_targets_with_source_maps((
+        BundleTarget("root", module.root),
+        BundleTarget("detail", module.detail, "root"),
+    ), filename_suffix=".mjs")
+    for name, output in bundles.items():
+        (tmp_path / (name + ".mjs")).write_text(output.javascript)
+    assert "class BaseError " in bundles["root"].javascript
+    assert "class DetailError extends BaseError" in bundles["detail"].javascript
+    (tmp_path / "probe.mjs").write_text("""
+globalThis.HTMLElement = class {};
+globalThis.customElements = {define() {}};
+const {importModule} = await import('./detail.mjs');
+const {BaseError, DetailError} = importModule('errors');
+if (!(new DetailError('detail') instanceof BaseError)) throw Error('wrong base');
+""")
+    node = Node()
+    node.ensure()
+    result = node.runner.run([node.executable, tmp_path / "probe.mjs"],
+                             environment=node.environment(), capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr

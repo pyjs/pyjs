@@ -11,7 +11,10 @@ def test_floating_overlays_render_accessible_closed_state_on_the_server():
         PopoverTrigger("Open"),
         PopoverContent(PopoverClose("Done"), label="Preferences"),
     )
-    tooltip = Tooltip(TooltipTrigger("?"), TooltipContent("More information"))
+    help_button = TooltipTrigger("?")
+    tooltip = Tooltip(help_button, TooltipContent("More information"))
+    with pytest.raises(ValueError, match="anchor must belong"):
+        Tooltip(popover, TooltipContent("Outside"), anchor=help_button.element)
     hover_card = HoverCard(
         HoverCardTrigger("@ada", href="/ada"),
         HoverCardContent("Ada Lovelace"),
@@ -23,6 +26,6 @@ def test_floating_overlays_render_accessible_closed_state_on_the_server():
     assert popover.content.getAttribute("role") == "dialog"
     assert tooltip.getAttribute("data-state") == "closed"
     assert tooltip.content.getAttribute("role") == "tooltip"
-    assert tooltip.trigger.getAttribute("aria-describedby") is not None
+    assert help_button.getAttribute("aria-describedby") is not None
     assert hover_card.getAttribute("data-state") == "closed"
     assert hover_card.trigger.getAttribute("href") == "/ada"

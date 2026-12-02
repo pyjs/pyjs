@@ -1872,10 +1872,9 @@ class Class(Object):
                 runtime_dependency=self.runtime_super_dependency,
             )
             base.runtime_alias = self.runtime_super_alias
-        elif self.super is not None and self.super.generic_types:
-            base = Name(self.super)
         else:
-            base = self.super.annotation if self.super is not None else None
+            # A base is a runtime reference, including when another bundle owns it.
+            base = Name(self.super) if self.super is not None else None
         return ClassDef(
             self,
             bases=[base] if base is not None and not (

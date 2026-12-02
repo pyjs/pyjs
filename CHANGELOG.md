@@ -2,10 +2,28 @@
 
 ## Unreleased
 
+- A tooltip can describe an existing interactive control. Pass the control
+  as its first argument and use `anchor=` for a button inside a composite
+  widget. After mounting, `tooltip.anchor` is the native element. Its
+  accessible description remains available when the tooltip closes.
+- Popup links inside a navigation layout use its client-side navigation.
+  A modal dialog still owns popups opened inside it.
+- Subclass `RemoteCombobox` and implement `load_options(query, signal)` for
+  asynchronous suggestions. The control waits for committed input and
+  discards superseded requests. Each result list follows the loader's order
+  and keeps the editing caret in place. A loader may reuse its choice items.
+  Plain comboboxes keep local filtering.
+- Server-rendered widgets in a shadow root resolve element references within
+  that root. Searchable choices preserve the active field's draft when
+  the user switches browser tabs before hydration finishes.
+- Code-split JavaScript pages can extend a class from an earlier bundle of
+  the same Python module.
+
 - Select, Combobox and MultiCombobox accept labelled `ChoiceItem` options.
   Pass `name` to submit selected keys with a native form. Required fields,
   fieldset disabling, reset and browser history restoration work across all
-  three controls. Use `replace_items` to refresh the available choices.
+  three controls. Refreshing choices with `replace_items` keeps the keyboard
+  highlight on the same key while it remains visible and enabled.
   Dismissing a single Combobox restores the submitted choice’s label.
   Retyping that label preserves its key when labels repeat.
 - ModelForm supports typed custom controls. `ComboboxField` binds a

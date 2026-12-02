@@ -107,6 +107,8 @@ class ChoiceView:
     async def choose(self, value: str, *, options: Sequence[ChoiceOption],
                      selected: Sequence[str] | None = None):
         await self.open()
+        await self.page.wait_for(self._expression("return control.getAttribute('aria-busy') !== 'true';"),
+                                 f"{self.label}: options loaded", timeout=self.timeout)
         actual = await self.options()
         assert actual == list(options), (
             f"{self.label}: options expected {list(options)!r}; found {actual!r}")
