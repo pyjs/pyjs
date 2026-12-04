@@ -5,7 +5,7 @@ from pyjs import js
 from pyjs.testing.web import bubbling_click, mount, wait_for_frames
 from pyjs.ui.diagram import Diagram, Node
 from pyjs.web.dom import Element, document
-from pyjs.web.domx import require_element
+from pyjs.web.domx import div, require_element
 from pyjs.web.events import KeyboardEvent, PointerEvent
 from pyjs.web.html import HTMLElement, HTMLInputElement
 from pyjs.web.ui.diagram import DiagramCanvas
@@ -20,12 +20,99 @@ pytestmark = pytest.mark.pyjs_web
 
 
 @js
+async def test_readonly_graph_fits_resized_container_and_reattachment():
+    viewer = ReviewDiagram(review_flow())
+    host = div({"style": "width:800px"}, viewer)
+    mount(host)
+    await wait_for_frames()
+    target = require_element(viewer, '[data-node-activate="publish"]')
+    title = require_element(viewer, '[data-node-id="publish"] [data-node-title]')
+    title.textContent = "Live card content"
+    wide = viewer.viewport.scale
+    host.style.width = "260px"
+    await wait_for_frames()
+    assert viewer.viewport.scale < wide
+    assert target.getBoundingClientRect().right <= viewer.svg.getBoundingClientRect().right
+    viewer.remove()
+    host.style.width = "800px"
+    host.append(viewer)
+    await wait_for_frames()
+    assert viewer.viewport.scale == wide
+    assert require_element(viewer, '[data-node-activate="publish"]') is target
+    assert title.textContent == "Live card content"
+
+
+@js
+class HalfScaleDiagram(ReviewDiagram):
+    def fit(self) -> None:
+        self.viewport.scale = 0.5
+        self.draw()
+
+
+@js
+async def test_custom_fit_controls_initial_attachment_resize_and_reconnection():
+    viewer = HalfScaleDiagram(review_flow())
+    host = div({"style": "width:800px"}, viewer)
+    mount(host)
+    await wait_for_frames()
+    assert viewer.viewport.scale == 0.5
+    viewer.viewport.scale = 3.0
+    host.style.width = "260px"
+    await wait_for_frames()
+    assert viewer.viewport.scale == 0.5
+    viewer.remove()
+    viewer.viewport.scale = 2.0
+    host.append(viewer)
+    await wait_for_frames()
+    assert viewer.viewport.scale == 0.5
+
+
+@js
+class ManualDiagram(ReviewDiagram):
+    def initialize(self) -> None:
+        self.restore()
+        self.fit()
+        self.bind_events()
+
+
+@js
+async def test_subclass_owning_initialization_can_use_inherited_lifecycle():
+    viewer = ManualDiagram(review_flow())
+    mount(viewer)
+    await wait_for_frames()
+    target = require_element(viewer, '[data-node-id="publish"] [data-node-title]')
+    target.textContent = "Detached content"
+    # Browsers report lifecycle exceptions out of band when an element moves.
+    viewer.disconnected()
+    viewer.reconnected()
+    assert target.textContent == "Publish release"
+
+
+@js
 class ReviewEditor(DiagramCanvas):
     def render_node(self, node: Node, previous: Element | None) -> Element:
         if isinstance(previous, ReviewCard):
             previous.update_node(node)
             return previous
         return ReviewCard(node, "Editorial team")
+
+
+@js
+async def test_editor_keeps_its_viewport_on_resize_and_reattachment():
+    editor = ReviewEditor(review_flow())
+    host = div({"style": "width:800px"}, editor)
+    mount(host)
+    await wait_for_frames()
+    editor.viewport.x = 37.0
+    editor.viewport.scale = 1.5
+    editor.draw()
+    host.style.width = "260px"
+    await wait_for_frames()
+    assert editor.viewport.scale == 1.5 and editor.viewport.x == 37.0
+    editor.remove()
+    host.append(editor)
+    await wait_for_frames()
+    assert editor.viewport.scale == 1.5 and editor.viewport.x == 37.0
 
 
 @js
