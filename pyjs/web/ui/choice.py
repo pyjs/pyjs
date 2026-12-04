@@ -19,7 +19,7 @@ from pyjs.web.ui.floating import FloatingPanel, event_within
 class ChoiceItem(ProxyElement):
     def __init__(self, value: str, label: str, *children, disabled: bool = False):
         self.element = div(
-            tw("cursor-default rounded-sm px-2 py-1.5 text-sm outline-none "
+            tw("rounded-sm px-2 py-1.5 text-sm outline-none "
                "data-[highlighted]:bg-slate-100 aria-selected:font-medium "
                "aria-disabled:opacity-50"),
             {"role": "option", "data-choice": "", "data-value": value,

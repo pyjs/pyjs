@@ -14,7 +14,7 @@ class RadioGroupItem(Widget):
         self.control = ref(
             input(
                 tw(
-                    "size-4 shrink-0 cursor-pointer accent-slate-950 focus-visible:outline-none "
+                    "size-4 shrink-0 accent-slate-950 focus-visible:outline-none "
                     "focus-visible:ring-2 focus-visible:ring-slate-400 disabled:opacity-50"
                 ),
                 {
@@ -34,7 +34,7 @@ class RadioGroupItem(Widget):
             },
             tag(
                 "label",
-                tw("flex cursor-pointer items-center gap-2 text-sm text-slate-950"),
+                tw("flex items-center gap-2 text-sm text-slate-950"),
                 self.control,
                 *children,
             ),

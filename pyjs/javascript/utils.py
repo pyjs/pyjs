@@ -2,6 +2,22 @@ import os
 import subprocess
 from pathlib import Path
 
+CONTROL_CURSORS = """
+@layer base {
+  :where(button, a[href], summary, select,
+         input:is([type=button], [type=submit], [type=reset], [type=image], [type=file],
+                  [type=checkbox], [type=radio], [type=color], [type=range]),
+         label:has(input:is([type=checkbox], [type=radio]):enabled),
+         [role=button], [role=link], [role=checkbox], [role=radio], [role=switch],
+         [role=tab], [role=option], [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio],
+         [role=combobox]:not(input, textarea, [contenteditable])) {
+    cursor: pointer;
+  }
+  :where(:disabled, [aria-disabled=true]) { cursor: default; }
+  :where(input[type=file])::file-selector-button { cursor: inherit; }
+}
+"""
+
 
 class TailwindBuildError(RuntimeError):
     def __init__(self, error: subprocess.CalledProcessError):
@@ -47,7 +63,7 @@ class TailwindCSS:
 
     def get_css(self, classes: set):
         candidates = " ".join(sorted(classes)).replace("\\", "\\\\").replace('"', '\\"')
-        source = f'@import "tailwindcss" source(none);\n@source inline("{candidates}");\n'
+        source = f'@import "tailwindcss" source(none);\n@source inline("{candidates}");\n{CONTROL_CURSORS}'
         try:
             process = self.run(
                 ["-i", "-"],
