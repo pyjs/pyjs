@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Read-only web diagrams fit their container when it resizes or reopens.
+  Editable diagrams retain the user's pan and zoom.
+
 - In generated Tailwind stylesheets, enabled buttons and other action
   controls use a pointing-hand cursor. Text inputs keep their editing cursor,
   and cursor utilities can still override the default for dragging or resizing.

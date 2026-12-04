@@ -221,3 +221,6 @@ class DiagramCanvas(DiagramView):
 
     def disconnected(self) -> None:
         self.cancel_interaction()
+
+    def reconnected(self) -> None:
+        self.draw()

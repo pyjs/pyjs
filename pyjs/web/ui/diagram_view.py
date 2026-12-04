@@ -12,7 +12,7 @@ from pyjs.ui.diagram import (
     route_edge,
     validate,
 )
-from pyjs.web.dom import Element, document
+from pyjs.web.dom import Element, ResizeObserver, document
 from pyjs.web.domx import CustomElement, div, ref
 from pyjs.web.events import CustomEvent, KeyboardEvent, MouseEvent
 
@@ -227,9 +227,14 @@ class DiagramView(CustomElement):
         self.restore()
         self.fit()
         self.bind_events()
+        self._size_observer = ResizeObserver(self.fit)
+        self._size_observer.observe(self.svg)
 
     def reconnected(self) -> None:
-        self.draw()
+        self._size_observer.observe(self.svg)
+
+    def disconnected(self) -> None:
+        self._size_observer.disconnect()
 
     def configure(self, graph: Diagram) -> None:
         validate(graph)
