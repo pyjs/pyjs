@@ -132,6 +132,9 @@ diagram. Its generated bundle excludes editor commands, history, label fields
 and mutation gestures. Nodes can still be activated with a click, Enter or
 Space: listen for `diagram-node-activate`, whose event detail is the node ID.
 Use `configure(graph)`, `get_graph()`, `fit()` and `draw()` to control the view.
+The viewer refits to its container after resizing or reattachment. A manual
+pan or zoom lasts until the next automatic fit. The editor keeps the
+viewport you choose when its container resizes or reconnects.
 For static server output, `diagram_svg(graph)` returns ordinary SVG/HTML,
 without a custom element, focusable actions, event handlers or JavaScript.
 The documentation fence renderer already has this script-free behavior.

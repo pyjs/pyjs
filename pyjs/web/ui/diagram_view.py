@@ -227,14 +227,18 @@ class DiagramView(CustomElement):
         self.restore()
         self.fit()
         self.bind_events()
-        self._size_observer = ResizeObserver(self.fit)
+        self._size_observer = ResizeObserver(self._resize)
         self._size_observer.observe(self.svg)
 
     def reconnected(self) -> None:
-        self._size_observer.observe(self.svg)
+        if hasattr(self, "_size_observer"):
+            self._size_observer.observe(self.svg)
+        else:
+            self.draw()
 
     def disconnected(self) -> None:
-        self._size_observer.disconnect()
+        if hasattr(self, "_size_observer"):
+            self._size_observer.disconnect()
 
     def configure(self, graph: Diagram) -> None:
         validate(graph)
@@ -242,14 +246,24 @@ class DiagramView(CustomElement):
         self.set_data("diagram", graph.model_dump_json())
         self.draw()
 
-    def fit(self) -> None:
+    def _measure_viewport(self) -> None:
         rect = self.svg.getBoundingClientRect()
         self.viewport.fit(self.get_graph(), rect.width, rect.height)
+
+    def _apply_viewport(self) -> None:
+        view = self.viewport
+        self.layer.setAttribute("transform", f"translate({view.x} {view.y}) scale({view.scale})")
+
+    def _resize(self) -> None:
+        self._measure_viewport()
+        self._apply_viewport()
+
+    def fit(self) -> None:
+        self._measure_viewport()
         self.draw()
 
     def paint(self, graph: Diagram, nodes: list[str], edges: list[str]) -> None:
-        view = self.viewport
-        self.layer.setAttribute("transform", f"translate({view.x} {view.y}) scale({view.scale})")
+        self._apply_viewport()
         draw_diagram(self.layer, graph, nodes, edges, self.render_node)
 
     def draw(self) -> None:

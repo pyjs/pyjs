@@ -26,6 +26,8 @@ async def test_readonly_graph_fits_resized_container_and_reattachment():
     mount(host)
     await wait_for_frames()
     target = require_element(viewer, '[data-node-activate="publish"]')
+    title = require_element(viewer, '[data-node-id="publish"] [data-node-title]')
+    title.textContent = "Live card content"
     wide = viewer.viewport.scale
     host.style.width = "260px"
     await wait_for_frames()
@@ -37,6 +39,28 @@ async def test_readonly_graph_fits_resized_container_and_reattachment():
     await wait_for_frames()
     assert viewer.viewport.scale == wide
     assert require_element(viewer, '[data-node-activate="publish"]') is target
+    assert title.textContent == "Live card content"
+
+
+@js
+class ManualDiagram(ReviewDiagram):
+    def initialize(self) -> None:
+        self.restore()
+        self.fit()
+        self.bind_events()
+
+
+@js
+async def test_subclass_owning_initialization_can_use_inherited_lifecycle():
+    viewer = ManualDiagram(review_flow())
+    mount(viewer)
+    await wait_for_frames()
+    target = require_element(viewer, '[data-node-id="publish"] [data-node-title]')
+    target.textContent = "Detached content"
+    # Browsers report lifecycle exceptions out of band when an element moves.
+    viewer.disconnected()
+    viewer.reconnected()
+    assert target.textContent == "Publish release"
 
 
 @js
