@@ -43,6 +43,31 @@ async def test_readonly_graph_fits_resized_container_and_reattachment():
 
 
 @js
+class HalfScaleDiagram(ReviewDiagram):
+    def fit(self) -> None:
+        self.viewport.scale = 0.5
+        self.draw()
+
+
+@js
+async def test_custom_fit_controls_initial_attachment_resize_and_reconnection():
+    viewer = HalfScaleDiagram(review_flow())
+    host = div({"style": "width:800px"}, viewer)
+    mount(host)
+    await wait_for_frames()
+    assert viewer.viewport.scale == 0.5
+    viewer.viewport.scale = 3.0
+    host.style.width = "260px"
+    await wait_for_frames()
+    assert viewer.viewport.scale == 0.5
+    viewer.remove()
+    viewer.viewport.scale = 2.0
+    host.append(viewer)
+    await wait_for_frames()
+    assert viewer.viewport.scale == 0.5
+
+
+@js
 class ManualDiagram(ReviewDiagram):
     def initialize(self) -> None:
         self.restore()

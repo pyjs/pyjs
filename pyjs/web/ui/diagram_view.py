@@ -225,9 +225,10 @@ class DiagramView(CustomElement):
 
     def initialize(self) -> None:
         self.restore()
+        self.draw()
         self.fit()
         self.bind_events()
-        self._size_observer = ResizeObserver(self._resize)
+        self._size_observer = ResizeObserver(self.fit)
         self._size_observer.observe(self.svg)
 
     def reconnected(self) -> None:
@@ -246,21 +247,15 @@ class DiagramView(CustomElement):
         self.set_data("diagram", graph.model_dump_json())
         self.draw()
 
-    def _measure_viewport(self) -> None:
+    def fit(self) -> None:
+        """Fit the viewport on attachment, on resize or when called explicitly."""
         rect = self.svg.getBoundingClientRect()
         self.viewport.fit(self.get_graph(), rect.width, rect.height)
+        self._apply_viewport()
 
     def _apply_viewport(self) -> None:
         view = self.viewport
         self.layer.setAttribute("transform", f"translate({view.x} {view.y}) scale({view.scale})")
-
-    def _resize(self) -> None:
-        self._measure_viewport()
-        self._apply_viewport()
-
-    def fit(self) -> None:
-        self._measure_viewport()
-        self.draw()
 
     def paint(self, graph: Diagram, nodes: list[str], edges: list[str]) -> None:
         self._apply_viewport()
