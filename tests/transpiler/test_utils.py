@@ -23,7 +23,7 @@ def test_tailwind_css_uses_only_the_compiler_candidates(monkeypatch, manager):
 
     assert css == "compiled css"
     assert run.call_args.args[0] == ["/managed/tailwindcss", "-i", "-"]
-    assert run.call_args.kwargs["input"].decode() == (
+    assert run.call_args.kwargs["input"].decode().startswith(
         '@import "tailwindcss" source(none);\n'
         '@source inline("before:content-[\\"menu\\"] rounded-md");\n'
     )

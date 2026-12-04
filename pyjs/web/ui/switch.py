@@ -10,7 +10,7 @@ class Switch(ProxyElement):
     def __init__(self, name: str = "", checked: bool = False):
         self.element = input(
             tw(
-                "relative inline-flex h-5 w-9 shrink-0 cursor-pointer appearance-none "
+                "relative inline-flex h-5 w-9 shrink-0 appearance-none "
                 "items-center rounded-full bg-slate-200 transition-colors before:block "
                 "before:size-4 before:translate-x-0.5 before:rounded-full before:bg-white "
                 "before:shadow-sm before:transition-transform checked:bg-slate-950 "

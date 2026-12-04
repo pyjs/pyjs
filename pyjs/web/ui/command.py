@@ -43,7 +43,7 @@ class CommandItem(ProxyElement):
             attributes["data-keywords"] = keywords
         self.element = div(
             tw(
-                "flex cursor-default items-center rounded-sm px-2 py-1.5 text-sm outline-none "
+                "flex items-center rounded-sm px-2 py-1.5 text-sm outline-none "
                 "hover:bg-slate-100 aria-selected:bg-slate-100 aria-disabled:opacity-50"
             ),
             attributes,
