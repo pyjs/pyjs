@@ -36,6 +36,8 @@ class Drawing(View):
         self.detector.onTouchEvent(event)
         self.invalidate()
         return event.getActionMasked() == MotionEvent.ACTION_DOWN
+    def onCancelPendingInputEvents(self) -> None:
+        super().onCancelPendingInputEvents()
 class DrawingLabel(TextView):
     def __init__(self, context: Context):
         super().__init__(context)
@@ -65,6 +67,7 @@ def main() -> int:
     drawing.dispatchTouchEvent(event)
     if long_press_timeout() > 0:
         drawing.performLongClick()
+    drawing.cancelPendingInputEvents()
     event.recycle()
     return 0
 ''', filename="drawing.py")
@@ -73,6 +76,7 @@ def main() -> int:
     methods = {(method.name, method.descriptor) for method in drawing.methods}
     assert ("onDraw", "(Landroid/graphics/Canvas;)V") in methods
     assert ("onTouchEvent", "(Landroid/view/MotionEvent;)Z") in methods
+    assert ("onCancelPendingInputEvents", "()V") in methods
     label = next(value for value in classes if value.super_name == "android/widget/TextView")
     assert ("onDraw", "(Landroid/graphics/Canvas;)V") in {
         (method.name, method.descriptor) for method in label.methods}
@@ -120,6 +124,7 @@ def test_drawing_surface_matches_installed_android_sdk():
             ("invalidate", "()V"), ("onDraw", "(Landroid/graphics/Canvas;)V"),
             ("onTouchEvent", "(Landroid/view/MotionEvent;)Z"), ("performClick", "()Z"),
             ("performLongClick", "()Z"),
+            ("cancelPendingInputEvents", "()V"), ("onCancelPendingInputEvents", "()V"),
             ("dispatchTouchEvent", "(Landroid/view/MotionEvent;)Z"),
             ("getParent", "()Landroid/view/ViewParent;"),
         },
