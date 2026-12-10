@@ -14,6 +14,12 @@ class ViewConfiguration:
 def view_configuration(context: Context) -> ViewConfiguration: ...
 
 
+@jvm.native("android/view/ViewConfiguration", name="getLongPressTimeout")
+def long_press_timeout() -> i32:
+    """Current system touch-and-hold delay in milliseconds."""
+    ...
+
+
 @jvm.native("android/view/ScaleGestureDetector$OnScaleGestureListener", interface=True)
 class OnScaleGestureListener:
     def onScale(self, detector: ScaleGestureDetector) -> bool: ...

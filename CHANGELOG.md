@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Android gesture handlers can read the system touch-and-hold delay with
+  `long_press_timeout()` and invoke a view's native `performLongClick()`.
+
 - In generated Tailwind stylesheets, enabled buttons and other action
   controls use a pointing-hand cursor. Text inputs keep their editing cursor,
   and cursor utilities can still override the default for dragging or resizing.
