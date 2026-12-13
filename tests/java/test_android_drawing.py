@@ -9,7 +9,7 @@ def test_canvas_touch_and_scale_overrides_have_android_descriptors():
     compilation = transpile_jvm('''from pyjs.android import Activity, Context, TextView, View
 from pyjs.android.graphics import Canvas, Paint, PaintStyle
 from pyjs.android.motion import MotionEvent, PointerCoords, PointerProperties, obtain_pointer_event, uptime_millis
-from pyjs.android.gestures import OnScaleGestureListener, ScaleGestureDetector
+from pyjs.android.gestures import OnScaleGestureListener, ScaleGestureDetector, long_press_timeout
 from pyjs.java import JVMArray, f32
 class Scale(OnScaleGestureListener):
     def onScaleBegin(self, detector: ScaleGestureDetector) -> bool:
@@ -36,6 +36,8 @@ class Drawing(View):
         self.detector.onTouchEvent(event)
         self.invalidate()
         return event.getActionMasked() == MotionEvent.ACTION_DOWN
+    def onCancelPendingInputEvents(self) -> None:
+        super().onCancelPendingInputEvents()
 class DrawingLabel(TextView):
     def __init__(self, context: Context):
         super().__init__(context)
@@ -63,6 +65,9 @@ def main() -> int:
     event = obtain_pointer_event(now, now, MotionEvent.ACTION_DOWN, 1, properties, coords,
                                  0, 0, f32(1.0), f32(1.0), 0, 0, 0x1002, 0)
     drawing.dispatchTouchEvent(event)
+    if long_press_timeout() > 0:
+        drawing.performLongClick()
+    drawing.cancelPendingInputEvents()
     event.recycle()
     return 0
 ''', filename="drawing.py")
@@ -71,6 +76,7 @@ def main() -> int:
     methods = {(method.name, method.descriptor) for method in drawing.methods}
     assert ("onDraw", "(Landroid/graphics/Canvas;)V") in methods
     assert ("onTouchEvent", "(Landroid/view/MotionEvent;)Z") in methods
+    assert ("onCancelPendingInputEvents", "()V") in methods
     label = next(value for value in classes if value.super_name == "android/widget/TextView")
     assert ("onDraw", "(Landroid/graphics/Canvas;)V") in {
         (method.name, method.descriptor) for method in label.methods}
@@ -117,6 +123,8 @@ def test_drawing_surface_matches_installed_android_sdk():
             ("layout", "(IIII)V"),
             ("invalidate", "()V"), ("onDraw", "(Landroid/graphics/Canvas;)V"),
             ("onTouchEvent", "(Landroid/view/MotionEvent;)Z"), ("performClick", "()Z"),
+            ("performLongClick", "()Z"),
+            ("cancelPendingInputEvents", "()V"), ("onCancelPendingInputEvents", "()V"),
             ("dispatchTouchEvent", "(Landroid/view/MotionEvent;)Z"),
             ("getParent", "()Landroid/view/ViewParent;"),
         },
@@ -133,6 +141,7 @@ def test_drawing_surface_matches_installed_android_sdk():
         "android/view/ViewConfiguration": {
             ("get", "(Landroid/content/Context;)Landroid/view/ViewConfiguration;"),
             ("getScaledTouchSlop", "()I"),
+            ("getLongPressTimeout", "()I"),
         },
         "android/view/ScaleGestureDetector": {
             ("<init>", "(Landroid/content/Context;Landroid/view/ScaleGestureDetector$OnScaleGestureListener;)V"),

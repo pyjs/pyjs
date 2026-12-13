@@ -2,13 +2,16 @@
 
 ## Unreleased
 
-- Read-only web diagrams fit their container when it resizes or reopens.
-  Editable diagrams retain the user's pan and zoom.
+- Android gesture handlers can read the system touch-and-hold delay with
+  `long_press_timeout()`, invoke a view's native `performLongClick()`, and
+  cancel queued gestures through the native pending-input lifecycle.
 
 - In generated Tailwind stylesheets, enabled buttons and other action
   controls use a pointing-hand cursor. Text inputs keep their editing cursor,
   and cursor utilities can still override the default for dragging or resizing.
 
+- Read-only web diagrams fit their container when it resizes or reopens.
+  Editable diagrams retain the user's pan and zoom.
 - A tooltip can describe an existing interactive control. Pass the control
   as its first argument and use `anchor=` for a button inside a composite
   widget. After mounting, `tooltip.anchor` is the native element. Its
