@@ -12,7 +12,7 @@ from pyjs.ui.diagram import (
     route_edge,
     validate,
 )
-from pyjs.web.dom import Element, document
+from pyjs.web.dom import Element, ResizeObserver, document
 from pyjs.web.domx import CustomElement, div, ref
 from pyjs.web.events import CustomEvent, KeyboardEvent, MouseEvent
 
@@ -225,11 +225,21 @@ class DiagramView(CustomElement):
 
     def initialize(self) -> None:
         self.restore()
+        self.draw()
         self.fit()
         self.bind_events()
+        self._size_observer = ResizeObserver(self.fit)
+        self._size_observer.observe(self.svg)
 
     def reconnected(self) -> None:
-        self.draw()
+        if hasattr(self, "_size_observer"):
+            self._size_observer.observe(self.svg)
+        else:
+            self.draw()
+
+    def disconnected(self) -> None:
+        if hasattr(self, "_size_observer"):
+            self._size_observer.disconnect()
 
     def configure(self, graph: Diagram) -> None:
         validate(graph)
@@ -238,13 +248,17 @@ class DiagramView(CustomElement):
         self.draw()
 
     def fit(self) -> None:
+        """Fit the viewport on attachment, on resize or when called explicitly."""
         rect = self.svg.getBoundingClientRect()
         self.viewport.fit(self.get_graph(), rect.width, rect.height)
-        self.draw()
+        self._apply_viewport()
 
-    def paint(self, graph: Diagram, nodes: list[str], edges: list[str]) -> None:
+    def _apply_viewport(self) -> None:
         view = self.viewport
         self.layer.setAttribute("transform", f"translate({view.x} {view.y}) scale({view.scale})")
+
+    def paint(self, graph: Diagram, nodes: list[str], edges: list[str]) -> None:
+        self._apply_viewport()
         draw_diagram(self.layer, graph, nodes, edges, self.render_node)
 
     def draw(self) -> None:

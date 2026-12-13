@@ -67,6 +67,7 @@ class DiagramCanvas(DiagramView):
             self.pointer = -1
             self.editing = ""
         self.viewport = self.state.viewport
+        self.draw()
         self.fit()
         self.bind_events()
 
@@ -221,3 +222,6 @@ class DiagramCanvas(DiagramView):
 
     def disconnected(self) -> None:
         self.cancel_interaction()
+
+    def reconnected(self) -> None:
+        self.draw()

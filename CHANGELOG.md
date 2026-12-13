@@ -10,6 +10,8 @@
   controls use a pointing-hand cursor. Text inputs keep their editing cursor,
   and cursor utilities can still override the default for dragging or resizing.
 
+- Read-only web diagrams fit their container when it resizes or reopens.
+  Editable diagrams retain the user's pan and zoom.
 - A tooltip can describe an existing interactive control. Pass the control
   as its first argument and use `anchor=` for a button inside a composite
   widget. After mounting, `tooltip.anchor` is the native element. Its
