@@ -2758,6 +2758,7 @@ class InferenceVisitor(ast.NodeVisitor):
                     self.func.field_flow = FieldFlow(self.func)
                     self.func.field_flow.record(value_node, original)
                 value.field_guard = value_node
+                self.func.field_flow.guard(value_node, value_name)
             representation = narrowed_representation(
                 analyzed_value_type(original),
                 analyzed_representation(original),
@@ -5807,10 +5808,8 @@ class InferenceVisitor(ast.NodeVisitor):
                         )
             else:
                 try:
-                    attr = self.scope.lookup(ast.unparse(node))
-                    if (isinstance(attr, Instance) and attr.field_guard is not None
-                            and not self.func.field_flow.preserves(attr.field_guard, node, attr.cls)):
-                        raise NameError
+                    flow = self.func.field_flow
+                    attr = flow.lookup(self.scope, node) if flow is not None else self.scope.lookup(ast.unparse(node))
                     if getattr(attr, "narrowed_from", None) is not None:
                         # Attribute proofs describe stored fields, not fresh
                         # getter results. Preserve the descriptor's own type.
@@ -6056,6 +6055,15 @@ class InferenceVisitor(ast.NodeVisitor):
                     parameters=tuple(getattr(param, "representation", None) for param in attr.params),
                     result=result_representation,
                 ))
+            if (not union_functions and attr.is_method and not attr.is_static
+                    and isinstance(node.value, ast.Name) and isinstance(value_obj, Instance)
+                    and isinstance(value_obj.cls, Class) and value_obj.cls.subclasses
+                    and not value_obj.cls.container.scope.is_builtins):
+                if self.func.field_flow is None:
+                    self.func.field_flow = FieldFlow(self.func)
+                flow = self.func.field_flow
+                owner = flow.exact_class(flow.origin(node.value))
+                attribute.exact_receiver = owner is not None and owner.find_attrs(node.attr) is attr
             runtime_dependency = self.function_reference(attr, node)
             if runtime_dependency is not None:
                 return RuntimeFunctionReference(
@@ -16184,7 +16192,8 @@ class CallGraphVisitor(ast.NodeVisitor):
 
     @staticmethod
     def is_virtual_method_reference(node):
-        if not isinstance(node, ast.Attribute) or not node.obj.is_method:
+        if (not isinstance(node, ast.Attribute) or not node.obj.is_method
+                or getattr(node, "exact_receiver", False)):
             return False
         receiver = node.value
         if isinstance(receiver, Name) and isinstance(receiver.obj, Class):

@@ -1,10 +1,60 @@
 """Calls and accessors must summarize every reached implementation."""
 
+import ast
+
 import pytest
 
 from pyjs.analysis.ir import build_program_ir, validate_program_ir
 from pyjs.analysis.lifetime import LifetimeBoundary
 from tests.transpiler.test_ir import analyze_ir
+
+
+def test_composed_field_summary_is_available_on_the_ir_call():
+    with analyze_ir('''
+        class Item:
+            pass
+        class Holder:
+            def __init__(self):
+                self.item = Item()
+            def remember(self, item: Item) -> Item:
+                self.item = item
+                return item
+        def save(item: Item, owner: Holder) -> Item:
+            return owner.remember(item)
+        def main(item: Item) -> Item:
+            owner = Holder()
+            if isinstance(owner.item, Item):
+                return save(owner=owner, item=item)
+            return item
+    ''') as analysis:
+        validate_program_ir(build_program_ir(analysis.entry_point))
+        ir = analysis.entry_point.ir
+        call, = (node for block in ir.blocks for statement in block.body
+                 for node in ast.walk(statement)
+                 if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "save")
+        assert call.call_effects.writes == ((1, "item"),)
+        assert call.call_effects.retained == ((1, 0),)
+        assert call.call_effects.returned == 0
+        assert ir.lifetime.returned_parameters == {"item"}
+
+
+def test_exact_receiver_excludes_unrelated_retention_at_a_second_call_site():
+    with analyze_ir('''
+        from pyjs.native import gc_pin
+        class Base:
+            def publish(self, value: str) -> None:
+                pass
+        class Child(Base):
+            def publish(self, value: str) -> None:
+                gc_pin(value)
+        def main(safe: str, exposed: str) -> None:
+            base = Base()
+            alias = base
+            Child().publish(exposed)
+            alias.publish(safe)
+    ''') as analysis:
+        validate_program_ir(build_program_ir(analysis.entry_point))
+        assert analysis.entry_point.ir.lifetime.external_parameters == {"exposed"}
 
 
 @pytest.mark.parametrize("receiver", ["holder", "cast(Holder, holder)"])

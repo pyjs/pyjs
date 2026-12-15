@@ -703,8 +703,26 @@ if value is not None:
 ```
 
 This also applies to fields reached through a property, such as
-`item.current_record.name`. Ordinary stored fields and captured locals retain
-normal flow narrowing. Getter calls are not cached or removed.
+`item.current_record.name`. Getter calls are not cached or removed.
+
+For ordinary stored fields, PyJS tracks simple aliases, distinct fresh
+instances and writes through small helper functions. If an intervening
+operation might change the field, the next read uses its declared type.
+Capture the value in a local to keep using the original across a mutation:
+
+```python
+item = box.item
+if isinstance(item, Published):
+    box.replace()
+    item.share()
+```
+
+Attribute access on `T | None` checks the receiver at runtime. If it is
+`None`, PyJS raises `AttributeError` before evaluating method arguments.
+An assignment evaluates its right-hand side first, as in Python. This
+rule does not allow passing `None` to a function expecting `T`. Other
+union members must all support the operation. PyJS retains overrides
+for possible receiver types unless it can prove the exact implementation.
 
 ### Operator overloading
 

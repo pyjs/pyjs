@@ -204,6 +204,14 @@ FIELD_FLOW_CONTRACT = _contract(
         return 1
 
     @js
+    def identify(box: Box) -> Box:
+        return box
+
+    @js
+    def watch(box: Box) -> int:
+        return box.observe()
+
+    @js
     def combine(left: int, right: int) -> int:
         return left + right
     ''',
@@ -218,11 +226,12 @@ FIELD_FLOW_CONTRACT = _contract(
     saved = 0
     replaced = 0
     if isinstance(box.item, Published):
-        separate.replace()
-        observed = box.observe()
+        replace(separate)
+        observed = watch(box)
         item = box.item
-        first = box.item.share() + observed
-        writer.replace()
+        reader = identify(alias)
+        first = reader.item.share() + observed
+        replace(writer)
         replaced = box.item.read()
         saved = item.share()
     second = Box(Published())

@@ -3795,6 +3795,8 @@ class EvaluateOnce(ast.expr):
 
 
 class Attribute(ast.Attribute):
+    exact_receiver = False
+
     def __init__(
         self,
         obj: Object,

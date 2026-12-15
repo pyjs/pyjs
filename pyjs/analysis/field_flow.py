@@ -4,8 +4,7 @@ import ast
 from collections import Counter
 from dataclasses import dataclass
 
-from pyjs.decorators import is_declaration, is_native_for
-
+from .effects import EffectSummaries, UnknownEffect, bind, fresh_class
 from .objects import Class, Function, Instance, LiteralClass
 from .type_relations import get_type_members, is_builtin_class
 from .value_representation import analyzed_value_object
@@ -37,58 +36,6 @@ def scalar_operation(call, *, membership=False):
             and scalar(call.args[1]) and all(map(scalar, call.args[0].elts)))
 
 
-def fresh_class(cls):
-    return (isinstance(cls, Class) and type(cls.py_cls) is type
-            and cls.py_cls.__new__ is object.__new__
-            and cls.py_cls.__getattribute__ is object.__getattribute__
-            and cls.py_cls.__setattr__ is object.__setattr__
-            and not is_declaration(cls.py_cls, cls.container.backend)
-            and not is_native_for(cls.py_cls, cls.container.backend)
-            and not cls.container.scope.is_builtins and cls.library_info is None)
-
-
-def direct_effects(function):
-    """Summarize simple bodies without depending on inference order or IR."""
-    source = function.original_node
-    module = function.cls.container if function.is_method else function.container
-    if (source is None or not source.body or len(source.body) > 12
-            or function.has_source_decorator or function.inline_decorator
-            or function.is_async or function.is_generator or function.is_static
-            or function.is_runtime_implementation or function.has_synthetic_source
-            or is_native_for(function.py_func, module.backend)
-            or is_declaration(function.py_func, module.backend)
-            or source.args.vararg or source.args.kwarg or source.args.kwonlyargs):
-        return None
-    positions = {arg.arg: i for i, arg in enumerate((*source.args.posonlyargs, *source.args.args))}
-    fields = []
-    budget = 48
-    for statement in source.body:
-        for node in ast.walk(statement):
-            budget -= 1
-            if budget < 0:
-                return None
-            if isinstance(node, ast.Attribute):
-                if not isinstance(node.value, ast.Name) or node.value.id not in positions:
-                    return None
-                fields.append((positions[node.value.id], node.attr, isinstance(node.ctx, ast.Store)))
-            elif isinstance(node, ast.Call):
-                if (not isinstance(node.func, ast.Name) or node.func.id in positions
-                        or node.args or node.keywords):
-                    return None
-                try:
-                    target = function.scope.search(node.func.id)
-                except NameError:
-                    return None
-                if not fresh_class(target) or target.py_cls.__init__ is not object.__init__:
-                    return None
-            elif isinstance(node, ast.Name):
-                if not isinstance(node.ctx, ast.Load):
-                    return None
-            elif not isinstance(node, (ast.Return, ast.Assign, ast.Constant, ast.Load, ast.Store, ast.Pass)):
-                return None
-    return tuple(fields)
-
-
 @dataclass
 class Region:
     start: int
@@ -96,7 +43,7 @@ class Region:
 
 
 class FieldFlow(ast.NodeVisitor):
-    """Index evaluation order once, only for functions with field guards.
+    """Index evaluation order on demand for field guards and dispatch.
 
     An effect after the guard but before the next load can invalidate it.
     Reads in a loop also see later effects via the back edge. Unvisited
@@ -111,9 +58,12 @@ class FieldFlow(ast.NodeVisitor):
         self.loops = {}
         self.active = []
         self.writes = Counter()
+        self.sources = {}
         self.origins = {}
-        self.summaries = {}
-        self.bindings = {}
+        self.summaries = EffectSummaries()
+        self.bindings = {arg.arg: arg for arg in ast.iter_child_nodes(func.original_node.args)
+                         if isinstance(arg, ast.arg)}
+        self.guards = {}
         self.branches = {}
         self.iterations = {}
         self.updates = {}
@@ -123,20 +73,23 @@ class FieldFlow(ast.NodeVisitor):
         for statement in func.original_node.body:
             self.visit(statement)
         self.region.stop = len(self.events)
-        for name, value in self.bindings.items():
-            if self.writes[name] == 1:
-                if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
-                    self.origins[name] = value
-                elif isinstance(value, ast.Name):
-                    self.origins[name] = value.id
-        for arg in ast.iter_child_nodes(func.original_node.args):
-            if isinstance(arg, ast.arg):
-                self.origins.pop(arg.arg, None)
 
     def visit_Name(self, node):
-        if not isinstance(node.ctx, ast.Load):
+        if isinstance(node.ctx, ast.Load):
+            if node.id in self.bindings:
+                self.sources[node] = self.bindings[node.id]
+        else:
+            self.bindings.pop(node.id, None)
             self.writes[node.id] += 1
             self.events.append(node)
+
+    def assign(self, target, value):
+        self.visit(target)
+        if isinstance(target, ast.Name):
+            if isinstance(value, ast.Name):
+                value = self.sources.get(value)
+            if value is not None:
+                self.bindings[target.id] = value
 
     def visit_NamedExpr(self, node):
         self.visit(node.value)
@@ -154,16 +107,12 @@ class FieldFlow(ast.NodeVisitor):
         for target in node.targets:
             if isinstance(target, (ast.Tuple, ast.List)) and not isinstance(node.value, (ast.Tuple, ast.List)):
                 self.events.append(node)  # Unpacking may advance a generator.
-            if isinstance(target, ast.Name):
-                self.bindings[target.id] = node.value
-            self.visit(target)
+            self.assign(target, node.value)
 
     def visit_AnnAssign(self, node):
         if node.value is not None:
             self.visit(node.value)
-            if isinstance(node.target, ast.Name):
-                self.bindings[node.target.id] = node.value
-            self.visit(node.target)
+            self.assign(node.target, node.value)
 
     def visit_AugAssign(self, node):
         self.visit(node.target)
@@ -201,12 +150,15 @@ class FieldFlow(ast.NodeVisitor):
 
     def visit_If(self, node):
         self.condition(node.test)
+        before = self.bindings.copy()
         start = len(self.events)
         for statement in node.body:
             self.visit(statement)
+        positive, self.bindings = self.bindings, before
         middle = len(self.events)
         for statement in node.orelse:
             self.visit(statement)
+        self.bindings = {key: value for key, value in positive.items() if self.bindings.get(key) is value}
         end = len(self.events)
         # A sibling arm cannot affect a read in the else suite. A call
         # before a raise may still reach an enclosing except/finally.
@@ -231,9 +183,14 @@ class FieldFlow(ast.NodeVisitor):
         parent = self.region
         for suite in (node.body, node.handlers, node.orelse, node.finalbody):
             self.region = Region(len(self.events))
+            if suite is not node.body:
+                self.bindings.clear()
             for statement in suite:
+                if suite is node.handlers:
+                    self.bindings.clear()
                 self.visit(statement)
             self.region.stop = len(self.events)
+        self.bindings.clear()
         self.region = parent
 
     def visit_Dict(self, node):
@@ -250,6 +207,9 @@ class FieldFlow(ast.NodeVisitor):
         self.visit_loop(node)
 
     def visit_loop(self, node):
+        carried = {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)}
+        for name in carried:
+            self.bindings.pop(name, None)
         region = Region(len(self.events))
         self.active.append(region)
         if isinstance(node, ast.While):
@@ -261,8 +221,12 @@ class FieldFlow(ast.NodeVisitor):
             self.visit(statement)
         self.active.pop()
         region.stop = len(self.events)
+        for name in carried:
+            self.bindings.pop(name, None)
         for statement in node.orelse:
             self.visit(statement)
+        for name in carried:
+            self.bindings.pop(name, None)
 
     visit_While = visit_loop
 
@@ -274,7 +238,9 @@ class FieldFlow(ast.NodeVisitor):
             if isinstance(arg, ast.arg):
                 self.writes[arg.arg] += 1
         self.events.append(node)
+        saved, self.bindings = self.bindings, {}
         self.visit(node.body)
+        self.bindings = saved
 
     def visit_effect(self, node):
         self.generic_visit(node)
@@ -294,7 +260,9 @@ class FieldFlow(ast.NodeVisitor):
         parent = self.region
         self.region = Region(len(self.events))
         self.events.append(node)
+        self.bindings.clear()
         self.generic_visit(node)
+        self.bindings.clear()
         self.events.append(node)
         self.region.stop = len(self.events)
         self.region = parent
@@ -303,6 +271,7 @@ class FieldFlow(ast.NodeVisitor):
     visit_withitem = visit_deferred
 
     def visit_comprehension_expression(self, node):
+        self.bindings.clear()
         self.events.append(node)
         for generator in node.generators:
             self.visit(generator.iter)
@@ -316,56 +285,108 @@ class FieldFlow(ast.NodeVisitor):
         else:
             self.visit(node.elt)
         self.events.append(node)
+        self.bindings.clear()
 
     visit_GeneratorExp = visit_ListComp = visit_DictComp = visit_SetComp = visit_comprehension_expression
 
     def declaration(self, name):
+        if name in self.writes:
+            return None
         try:
             return self.func.scope.search(name)
         except NameError:
             return None
 
-    def origin(self, name):
-        for _ in range(16):
-            value = self.origins.get(name)
-            if not isinstance(value, str):
-                if value is not None and fresh_class(self.declaration(value.func.id)):
-                    return value
-                return None
-            name = value
+    def origin(self, value, depth=0):
+        if depth >= 8:
+            return None
+        if isinstance(value, ast.Name):
+            value = self.sources.get(value)
+        if not isinstance(value, ast.Call):
+            return value
+        if value in self.origins:
+            return self.origins[value]
+        if self.exact_class(value) is not None:
+            return value
+        try:
+            effects, args = self.call(value, depth=depth + 1)
+        except UnknownEffect:
+            return value
+        origin = args[effects.returned] if effects.returned is not None else value
+        self.origins[value] = origin
+        return origin
+
+    def exact_class(self, origin):
+        if isinstance(origin, ast.Call) and isinstance(origin.func, ast.Name):
+            cls = self.declaration(origin.func.id)
+            if fresh_class(cls):
+                return cls
         return None
 
-    def record_call(self, node, func):
-        arguments = node.args
-        if func.is_method:
-            if not isinstance(node.func, ast.Attribute) or not isinstance(node.func.value, ast.Name):
-                return
-            receiver = node.func.value
-            origin = self.origin(receiver.id)
-            if origin is None or func.cls is not self.declaration(origin.func.id):
-                return
-            arguments = [receiver, *arguments]
-        elif not isinstance(node.func, ast.Name) or self.declaration(node.func.id) is not func:
+    def call(self, node, expected=None, depth=0):
+        if depth >= 8:
+            raise UnknownEffect
+        receiver = None
+        if isinstance(node.func, ast.Attribute):
+            receiver = self.origin(node.func.value, depth + 1)
+            cls = self.exact_class(receiver)
+            func = cls.find_attrs(node.func.attr) if cls else None
+            if not isinstance(func, Function) or not func.is_method:
+                raise UnknownEffect
+        elif isinstance(node.func, ast.Name):
+            func = self.declaration(node.func.id)
+            if not isinstance(func, Function) or func.is_method:
+                raise UnknownEffect
+        else:
+            raise UnknownEffect
+        if expected is not None and func is not expected:
+            raise UnknownEffect
+        args = bind(func, node, receiver, lambda arg: self.origin(arg, depth + 1))
+        return self.summaries.resolve(func, tuple(map(self.exact_class, args))), args
+
+    def record_call(self, node, func, result):
+        try:
+            effects, args = self.call(node, func)
+        except UnknownEffect:
             return
-        if func not in self.summaries:
-            self.summaries[func] = direct_effects(func)
-        fields = self.summaries[func]
-        if fields is None or any(isinstance(arg, ast.Starred) for arg in arguments):
-            return
-        writes = []
-        for position, field, store in fields:
-            if position >= len(arguments) or not isinstance(arguments[position], ast.Name):
-                return
-            name = arguments[position].id
-            origin = self.origin(name)
-            if origin is None:
-                return
-            cls = self.declaration(origin.func.id)
-            if cls.find_attrs(field) or not isinstance(cls._self.find_attrs(field), Instance):
-                return
-            if store:
-                writes.append((name, field))
-        self.effects[node] = tuple(writes)
+        result.call_effects = effects
+        self.effects[node] = tuple((args[i], field) for i, field in effects.writes)
+
+    def path(self, node):
+        fields = []
+        while isinstance(node, ast.Attribute):
+            fields.append(node.attr)
+            node = node.value
+        if isinstance(node, ast.Name) and (origin := self.origin(node)) is not None:
+            return origin, tuple(fields)
+        return None
+
+    def guard(self, node, name):
+        if (path := self.path(node)) is not None:
+            self.guards.setdefault(path, {})[name] = node
+
+    def lookup(self, scope, node):
+        name = ast.unparse(node)
+        try:
+            attr = scope.lookup(name)
+        except NameError:
+            pass
+        else:
+            if not isinstance(attr, Instance) or attr.field_guard is None:
+                return attr
+            if self.preserves(attr.field_guard, node, attr.cls):
+                return attr
+        if self.guards and isinstance(node.ctx, ast.Load):
+            for alias, guard in self.guards.get(self.path(node), {}).items():
+                if alias == name:
+                    continue
+                try:
+                    attr = scope.lookup(alias)
+                except NameError:
+                    continue
+                if getattr(attr, "field_guard", None) is guard and self.preserves(guard, node, attr.cls):
+                    return attr
+        raise NameError(name)
 
     def record(self, node, result):
         if isinstance(node, ast.For):
@@ -380,7 +401,7 @@ class FieldFlow(ast.NodeVisitor):
                 if isinstance(node.ctx, ast.Load):
                     self.effects[node] = ()
                 else:
-                    self.effects[node] = ((getattr(node.value, "id", None), node.attr),)
+                    self.effects[node] = ((self.origin(node.value), node.attr),)
         elif isinstance(node, ast.Call) and isinstance(result, ast.Call):
             func = getattr(result.func, "obj", None)
             if (isinstance(func, Function) and func.name == "isinstance"
@@ -400,7 +421,7 @@ class FieldFlow(ast.NodeVisitor):
             elif isinstance(func, Function) and func.is_method and scalar_operation(result):
                 self.effects[node] = ()
             elif isinstance(func, Function):
-                self.record_call(node, func)
+                self.record_call(node, func, result)
         elif isinstance(node, ast.FormattedValue) and isinstance(result, ast.FormattedValue):
             if scalar_operation(result.value):
                 self.effects[node] = ()
@@ -474,11 +495,11 @@ class FieldFlow(ast.NodeVisitor):
             effect = self.effects.get(event)
             if effect is None:
                 return False
-            for name, field in effect:
+            for writer, field in effect:
                 if field not in fields:
                     continue
-                owner = self.origin(root.id)
-                writer = self.origin(name)
-                if len(fields) != 1 or owner is None or writer is None or owner is writer:
+                owner = self.origin(root)
+                if (len(fields) != 1 or owner is writer or self.exact_class(owner) is None
+                        or self.exact_class(writer) is None):
                     return False
         return True
