@@ -26,8 +26,6 @@ def build_node(entry: Callable, output: Path, *, export_name: str = "main",
             entry, include_main=True, include_css=False, call_main=False,
             expose_entry=True, filename=output.name,
         )
-    if generated.npm_imports:
-        raise ValueError("Node bundles do not yet support managed browser npm imports")
     output.parent.mkdir(parents=True, exist_ok=True)
     suffix = f"\nmodule.exports = {{{export_name}: __pyjsEntry__.{javascript_identifier(entry.__name__)}}};\n"
     if executable:

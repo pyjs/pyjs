@@ -786,9 +786,9 @@ traps on a missing receiver because it has no Python exception handlers.
 When formatting a union, `print` may reach more than one implementation of
 `__str__`. Choose platform-specific implementations at the entry point. A
 browser build rejects reachable terminal input and Node file or process
-bindings. A Node build rejects browser globals such as `window` and
-`document`. These checks use declared host requirements; they do not
-inspect arbitrary inline code.
+bindings. Node scripts and bundles reject managed browser npm imports and
+browser globals such as `window` and `document`. These checks use declared
+host requirements; they do not inspect arbitrary inline code.
 
 ### Operator overloading
 

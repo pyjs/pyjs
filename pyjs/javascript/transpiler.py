@@ -24,6 +24,7 @@ from pyjs.tooling.npm import collect_npm_imports, module_npm_imports
 from pyjs.web.dom import Element as DOMElement
 from pyjs.web.domx import CustomElement, ProxyElement
 
+from .console import node_console
 from .sourcemap import (
     GeneratedScope,
     SourceMap,
@@ -751,6 +752,12 @@ def _write_bundle(
         if module_javascript
     )
     if npm_imports:
+        if node_console.get() is not None:
+            packages = ", ".join(dict.fromkeys(value.package.name for value in npm_imports))
+            raise ValueError(
+                f"Node does not support managed browser npm imports: {packages}. "
+                "Select a Node-compatible implementation at the entry point."
+            )
         names = ", ".join(value.alias for value in npm_imports)
         w(f"import {{ {names} }} from './pyjs-vendor.js';\n")
 

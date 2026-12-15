@@ -1009,6 +1009,55 @@ def test_node_build_rejects_reachable_document_before_writing_output(tmp_path):
     assert not output.with_suffix(".cjs.map").exists()
 
 
+def test_node_script_and_bundle_identify_managed_browser_dependencies(tmp_path):
+    (tmp_path / "preview.py").write_text(dedent('''\
+        from pyjs import js
+        from pyjs.tooling.npm import NpmImport, NpmPackage
+
+        __pyjs_npm_imports__ = (NpmImport(NpmPackage("example", "1.2.3"), "$example"),)
+
+        @js
+        def display() -> str: ...
+
+        display.source("return $example.display();")
+    '''))
+    script = tmp_path / "show.py"
+    script.write_text(dedent('''\
+        from pyjs import js
+        from preview import display
+
+        @js
+        class Text:
+            def __str__(self) -> str:
+                return "text"
+
+        @js
+        class Preview:
+            def __str__(self) -> str:
+                return display()
+
+        @js
+        def show(item: Text | Preview) -> None:
+            print(item)
+
+        def main() -> None:
+            show(Text())
+
+        def plain() -> None:
+            print(Text())
+    '''))
+    build = [sys.executable, "-m", "pyjs", "build", "--target", "node"]
+    for argv in (command("js", str(script)), [*build, "show:main", "-o", "show.cjs"]):
+        result = run(argv, cwd=tmp_path)
+        assert result.returncode == 2, result.stderr
+        assert b"managed browser npm imports: example" in result.stderr
+        assert b"entry point" in result.stderr
+        assert b"pyjs-vendor.js" not in result.stderr
+    assert not (tmp_path / "show.cjs").exists()
+    result = run([*build, "show:plain", "-o", "plain.cjs"], cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+
+
 def callback_script(tmp_path, program):
     script = tmp_path / "capture.py"
     script.write_text(dedent(f"""\
