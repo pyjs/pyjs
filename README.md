@@ -790,6 +790,12 @@ bindings. Node scripts and bundles reject managed browser npm imports and
 browser globals such as `window` and `document`. These checks use declared
 host requirements; they do not inspect arbitrary inline code.
 
+A callback such as `lambda: row.item` reads the field when you call it.
+If you want the value you just checked, save it in a local and capture
+that local instead. For example, after `isinstance(row.item, Text)`,
+`item = row.item` followed by `read = lambda: item` lets PyJS omit the
+other renderers, provided you don't reassign `item`.
+
 ### Operator overloading
 
 Built-in operators use their normal JavaScript equivalents for compatible
