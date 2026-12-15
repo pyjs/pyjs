@@ -86,6 +86,13 @@ class EffectSummaries:
             raise UnknownEffect
         params = (*source.args.posonlyargs, *source.args.args)
         locals_ = {arg.arg: i for i, arg in enumerate(params)}
+        # The analyzed parameter list omits self. Keep the source positions
+        # used by bind() and local aliases, even for operator operands.
+        numeric_params = {
+            param.arg for param in function.params
+            if any(is_builtin_class(getattr(param.annotation, "obj", None), kind)
+                   for kind in ("int", "float", "bool"))
+        }
         writes = []
         retained = []
         budget = 48
@@ -111,10 +118,7 @@ class EffectSummaries:
                 return type(node.value) in (int, float, bool)
             if isinstance(node, ast.Name):
                 index = locals_.get(node.id)
-                if index is None or index >= len(function.params):
-                    return False
-                cls = getattr(function.params[index].annotation, "obj", None)
-                return any(is_builtin_class(cls, kind) for kind in ("int", "float", "bool"))
+                return index is not None and params[index].arg in numeric_params
             if isinstance(node, ast.BinOp):
                 return numeric(node.left) and numeric(node.right)
             if isinstance(node, ast.Compare):

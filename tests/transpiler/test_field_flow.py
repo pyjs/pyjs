@@ -39,6 +39,21 @@ class Box:
     def observe(self) -> int:
         return self.count
 
+    def increment(self, value: int) -> int:
+        n = value
+        return n + 1
+
+    def __add__(self, value: int) -> int:
+        self.replace()
+        return value
+
+    def add_self(self, value: int) -> int:
+        return self + 1
+
+    def add_other(self, other: "Box", value: int) -> int:
+        alias = other
+        return alias + 1
+
     @property
     def change(self) -> int:
         self.replace()
@@ -94,6 +109,9 @@ def guarded(body, *, args="", setup="box = Box()\nother = Box()"):
     "replace(box)",
     "edit(box)",
     "alias = identity(box)\nedit(alias)",
+    "n = box.add_self(1)",
+    "n = other.add_other(box, 1)",
+    "n = other.add_other(value=1, other=box)",
     "relay(other, box)",
     "alias = box\nother = alias\nrelay(box, other)",
     "alias = other\nif box.count:\n    alias = box\nedit(alias)",
@@ -125,6 +143,7 @@ def test_uncertain_read_requires_common_member(environment, body):
     "lookup = {1: 2}\nn = lookup[1]",
     "if len(box.entries) > 0:\n    return box.item.share()",
     "n = increment(box.count)",
+    "n = box.increment(box.count)",
     "print('debug')",
     "s = str(box.count)",
     "a = box.observe()",
