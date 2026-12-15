@@ -401,6 +401,39 @@ def test_mapping_union_spread_evaluates_source_once():
     ''')
 
 
+@pytest.mark.parametrize("annotation", ["dict[str, int]", "Iterable[str]"])
+def test_inline_mapping_expansion_captures_keys_after_awaited_keyword(annotation):
+    assert_semantics(f'''
+        import asyncio
+        from collections.abc import Callable, Iterable
+        from pyjs import js
+
+        @js.inline("() => [{{_args_joined}}].join({{sep}})")
+        def render(*items: str, sep: str) -> Callable[[], str]:
+            return lambda: sep.join(items)
+
+        @js
+        async def change(items: dict[str, int]) -> str:
+            print("change")
+            items["b"] = 8
+            return ":"
+
+        @js
+        def source(items: dict[str, int]) -> {annotation}:
+            print("source")
+            return items
+
+        @js
+        async def main() -> None:
+            items = {{"a": 7}}
+            read = render(*source(items), sep=await change(items))
+            items["c"] = 9
+            print(read(), read())
+
+        asyncio.run(main())
+    ''')
+
+
 @pytest.mark.parametrize("abstract", [False, True])
 def test_native_constructor_consumes_mapping_keys(abstract):
     annotation = "Iterable[str]" if abstract else "dict[str, int]"

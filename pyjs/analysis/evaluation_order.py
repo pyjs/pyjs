@@ -1,4 +1,4 @@
-"""Observable insertion boundaries for dictionary and set displays."""
+"""Observable iteration and insertion boundaries in Python expressions."""
 
 import ast
 
@@ -7,6 +7,12 @@ import ast
 # full chunks end at 17 pairs. These callback boundaries are observable at yield.
 COLLECTION_STACK_ITEMS = 30
 DICTIONARY_STACK_ITEMS = COLLECTION_STACK_ITEMS // 2
+
+
+def deferred_star(call):
+    # CALL_FUNCTION_EX consumes a lone *source after keyword merging.
+    # With other positional arguments, LIST_EXTEND consumes it in place.
+    return len(call.args) == 1 and isinstance(call.args[0], ast.Starred)
 
 
 def set_literal_prefix(elements):

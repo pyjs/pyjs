@@ -6,12 +6,12 @@ from dataclasses import dataclass
 
 from pyjs import python as python_builtins
 
-from .displays import (
+from .effects import EffectSummaries, UnknownEffect, bind, fresh_class
+from .evaluation_order import (
     DICTIONARY_STACK_ITEMS,
     dictionary_literal_groups,
     set_literal_prefix,
 )
-from .effects import EffectSummaries, UnknownEffect, bind, fresh_class
 from .objects import Class, Function, Instance, LiteralClass, LocalScope
 from .type_relations import establishes_narrowing, get_type_members, is_builtin_class
 from .value_representation import analyzed_value_object
@@ -336,6 +336,8 @@ class FieldFlow(ast.NodeVisitor):
         self.generic_visit(node)
         self.events.append(node)
 
+    # Ordinary JS calls can consume even a sole *source before the
+    # keywords. Do not carry a field proof across that possible callback.
     visit_Call = visit_Await = visit_Yield = visit_YieldFrom = visit_effect
     visit_Subscript = visit_BinOp = visit_FormattedValue = visit_Starred = visit_effect
 

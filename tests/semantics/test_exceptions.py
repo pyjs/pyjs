@@ -264,6 +264,73 @@ def test_inline_captures_evaluate_expansions_before_later_operands():
     ''')
 
 
+@pytest.mark.parametrize("prefix", ["", "1, "], ids=["sole", "mixed"])
+def test_inline_star_captures_across_keyword_evaluation(prefix):
+    assert_semantics(f'''
+        import asyncio
+        from collections.abc import Callable, Iterator
+        from pyjs import js
+
+        @js
+        class Number:
+            @js.inline("() => Math.max({{extra}}, {{_args_joined}})")
+            def reader(self, *items: int, extra: int) -> Callable[[], int]:
+                return lambda: max((extra, *items))
+
+            @js.inline("Math.max({{_args_joined}}, {{extra}})")
+            def largest(self, *items: int, extra: int) -> int:
+                return max((extra, *items))
+
+        @js.inline("Math.max({{extra}}, {{_args_joined}})")
+        def first_keyword(*items: int, extra: int) -> int:
+            return max((extra, *items))
+
+        @js
+        def change(items: list[int], fail: bool) -> int:
+            print("keyword")
+            if fail:
+                raise ValueError("stop")
+            items.append(14)
+            return 5
+
+        @js
+        def stream(items: list[int]) -> Iterator[int]:
+            print("iterate")
+            for item in items:
+                yield item
+
+        @js
+        def source(items: list[int]) -> Iterator[int]:
+            print("source")
+            return stream(items)
+
+        @js
+        def check(number: Number | None, fail: bool) -> None:
+            items = [2, 9]
+            try:
+                result = number.largest({prefix}*source(items), extra=change(items, fail))
+                print(result)
+            except ValueError:
+                print("stopped")
+            except AttributeError:
+                print("missing")
+
+        @js
+        async def main() -> None:
+            check(None, False)
+            check(Number(), True)
+            check(Number(), False)
+            items = [2, 9]
+            read = Number().reader({prefix}*items, extra=change(items, False))
+            items.append(99)
+            print(read(), read())
+            other = [2, 9]
+            print(first_keyword({prefix}*source(other), extra=change(other, False)))
+
+        asyncio.run(main())
+    ''')
+
+
 def test_assertion_truth_and_lazy_evaluation():
     assert_semantics(ASSERT_TRUTH_CONTRACT.print_source + "\nmain()\n")
 

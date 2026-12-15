@@ -161,6 +161,26 @@ def test_known_effects_preserve_field(environment, body):
         assert "share" in analysis.types
 
 
+def test_keyword_read_cannot_assume_an_expanded_iterator_preserved_a_field():
+    source = guarded("return collect(*items, extra=box.item.share())",
+                     setup="box = Box()\nitems = stream(box)")
+    source = source.replace("def main(", '''
+from collections.abc import Iterator
+
+@js
+def stream(owner: Box) -> Iterator[int]:
+    owner.replace()
+    yield 1
+
+@js
+def collect(n: int, *, extra: int) -> int:
+    return extra
+
+def main(''')
+    with pytest.raises(CompilationError, match="share"):
+        analyze_source(source, wrap=False, environment=JS_ENVIRONMENT)
+
+
 @pytest.mark.parametrize("use", ["box.item.share()", "use(box.item)"])
 def test_invalidated_field_reports_the_intervening_call(use):
     source = guarded("box.replace()\nreturn " + use)

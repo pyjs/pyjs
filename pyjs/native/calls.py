@@ -12,6 +12,7 @@ from pyjs.analysis.analyzer import (
     analyzed_value_type,
     declared_protocol_method,
 )
+from pyjs.analysis.evaluation_order import deferred_star
 from pyjs.analysis.generic_inference import substitute_representation_variables
 from pyjs.analysis.ir import CollectionNew
 from pyjs.analysis.objects import (
@@ -593,9 +594,6 @@ class ExpandedCall:
 
     def bind(self, *, load_default=None):
         emitter, target, node = self.emitter, self.target, self.node
-        # CALL_FUNCTION_EX materializes a lone *source after keyword merging.
-        # BUILD_LIST/LIST_EXTEND materializes each source immediately when
-        # there are additional positional operands. Mutation makes this visible.
         deferred = None
         for argument in node.args:
             if isinstance(argument, ast.Starred):
@@ -604,7 +602,7 @@ class ExpandedCall:
                         and not argument.value.source.elts):
                     continue
                 value = emitter.expression(argument.value)[1]
-                if len(node.args) == 1:
+                if deferred_star(node):
                     deferred = argument.value, value
                 else:
                     self.expand_positional(argument.value, value)

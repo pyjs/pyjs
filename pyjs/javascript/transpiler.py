@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from pyjs.analysis.analyzer import *
+from pyjs.analysis.evaluation_order import deferred_star
 from pyjs.python import (
     _dict,
     _range,
@@ -1451,6 +1452,7 @@ class Transpiler(_Unparser):
     @staticmethod
     def capture_inline_operands(node):
         return (isinstance(node.func, Attribute) and isinstance(node.func.value, CheckedReceiver)
+                or node.keywords and any(isinstance(arg, ast.Starred) for arg in node.args)
                 or callable_member(analyzed_value_type(node)) is not None)
 
     def declare_expression_locals(self, body):
@@ -2031,13 +2033,19 @@ class Transpiler(_Unparser):
             elif isinstance(node.func.obj, Class):
                 self_ = node.func.obj._self
             arguments = []
+            snapshot = None
             for arg in node.args:
-                source = self.isolated_call_arg(arg, argument_precedence)
-                if capture and isinstance(arg, ast.Starred):
-                    # Consume the iterable now, but expand it inside the template.
-                    arguments.append("..." + operand(f"[{source}]"))
+                if not capture or not isinstance(arg, ast.Starred):
+                    arguments.append(operand(self.isolated_call_arg(arg, argument_precedence)))
+                elif node.keywords and deferred_star(node):
+                    name = operand(self.isolated_call_arg(arg.value))
+                    adapter = self.iterable_adapter_type(arg.value)
+                    iterable = iterable_source(name, adapter) if adapter else name
+                    snapshot = f"{name} = [...{iterable}]"
+                    arguments.append("..." + name)
                 else:
-                    arguments.append(operand(source))
+                    source = self.isolated_call_arg(arg, argument_precedence)
+                    arguments.append("..." + operand(f"[{source}]"))
             src = decorator_func.rewrite_call(
                 arguments,
                 [
@@ -2107,6 +2115,10 @@ class Transpiler(_Unparser):
             )
             if result_format is not None and not builtin:
                 src = normalize_numeric_expression(f"({src})", result_format)
+            if snapshot:
+                # Only consume the saved source once all keywords succeeded,
+                # even if the template ignores it or returns a closure.
+                src = f"({snapshot}, {src})"
             if len(operands) == 1 and src in operands:
                 self.write(operands[src])
             elif bindings:
@@ -2607,7 +2619,8 @@ class Transpiler(_Unparser):
         self.traverse(node.operands[0])
         self.write(")")
 
-    def traverse_iterable(self, node, *, allow_none=False):
+    @staticmethod
+    def iterable_adapter_type(node):
         # An abstract Iterable may hide a dict (Map in JS). Keep its source
         # identity and acquire keys only at iteration, evaluating it once.
         function = analyzed_value_object(node.func) if isinstance(node, Call) else None
@@ -2625,14 +2638,18 @@ class Transpiler(_Unparser):
             # Check both function identity and receiver: union lookup may resolve
             # to its first member's builtin method even when an application arm
             # returns a dict. Mixed/unknown receivers still need acquisition.
-            self.traverse(node)
-            return
+            return None
         value_type = analyzed_value_type(node)
         if abstract_iterable(value_type) or any(
             isinstance(member, TypedDictClass) or isinstance(member, Class)
             and member.container.scope.is_builtins and member.generic_name == "dict"
             for member in get_type_members(value_type)
         ):
+            return value_type
+        return None
+
+    def traverse_iterable(self, node, *, allow_none=False):
+        if (value_type := self.iterable_adapter_type(node)) is not None:
             # Stream the expression in place so source-map coordinates still
             # track its real generated position (not a temporary buffer).
             prefix, suffix = iterable_source(

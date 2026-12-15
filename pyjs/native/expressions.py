@@ -4,8 +4,9 @@ import ast
 
 from pyjs.analysis.analyzer import BUILTINS, analyzed_value_object, analyzed_value_type
 from pyjs.analysis.diagnostics import DiagnosticCode
-from pyjs.analysis.displays import (
+from pyjs.analysis.evaluation_order import (
     DICTIONARY_STACK_ITEMS,
+    deferred_star,
     dictionary_literal_groups,
     set_literal_prefix,
 )
@@ -216,9 +217,7 @@ class NativeExpressionLowering(IRLoweringTransformer):
         if not self.has_control_flow(node):
             return super().visit_Call(node)
         receiver = node.func.value if isinstance(node.func, ast.Attribute) else node.func
-        # A lone *source is consumed after keyword merging; mixed positional
-        # operands consume each expansion before evaluating the next operand.
-        defer_star = len(node.args) == 1 and isinstance(node.args[0], ast.Starred)
+        defer_star = deferred_star(node)
         if any(keyword.arg is None for keyword in node.keywords):
             receiver, *node.args = self.ordered([receiver, *node.args], defer_star=defer_star, trailing_control=True)
             node.keywords = self.keyword_snapshots(node)
