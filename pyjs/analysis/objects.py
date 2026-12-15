@@ -3631,6 +3631,8 @@ class AsyncFunctionDef(ast.AsyncFunctionDef):
 
 
 class Call(ast.Call):
+    exact_protocols = ()
+
     def __init__(
         self,
         obj: Class | Function | UnionType,

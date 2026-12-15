@@ -858,6 +858,35 @@ def test_browser_input_reports_host_boundary(body):
     assert (error.value.filename, error.value.lineno) == ("game.py", 2)
 
 
+@pytest.mark.parametrize("statement", ["print(alias)", "alias.show()"])
+def test_browser_ignores_terminal_override_on_a_distinct_exact_receiver(statement):
+    source = dedent(f'''\
+        from pyjs import js
+        @js
+        class Label:
+            def __str__(self) -> str:
+                return 'ready'
+            def show(self) -> str:
+                return 'shown'
+        @js
+        class Terminal(Label):
+            def __str__(self) -> str:
+                return input()
+            def show(self) -> str:
+                return input()
+        def main():
+            label = Label()
+            alias = label
+            label = Terminal()
+            {statement}
+    ''')
+    with compile_source(source, filename="label.py") as web:
+        assert "node:fs" not in web.javascript
+        assert ("ready" if statement.startswith("print") else "shown") in web.javascript
+    with pytest.raises(CompilationError, match="input.*terminal"):
+        compile_source(source.replace(statement, statement.replace("alias", "label")), filename="label.py")
+
+
 def test_browser_input_reports_reachable_union_protocol_path():
     source = dedent('''\
         from pyjs import js

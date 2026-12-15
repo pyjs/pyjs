@@ -1111,7 +1111,7 @@ def accepts_static_array_argument(function: Function) -> bool:
     )
 
 
-def javascript_format_protocols(arguments, methods):
+def javascript_format_protocols(visitor, call, arguments, methods):
     # A fresh empty display can have erased type object, but it cannot
     # contain a user-defined renderer. It still needs Python formatting.
     types = []
@@ -1120,8 +1120,13 @@ def javascript_format_protocols(arguments, methods):
         if (isinstance(argument, ast.Dict) and not argument.keys
                 or isinstance(argument, (ast.List, ast.Tuple, ast.Set)) and not argument.elts):
             empty_display = True
+            continue
+        value_type = analyzed_value_type(argument)
+        receiver = visitor.exact_receiver(getattr(argument, "python_node", None), value_type)
+        if receiver is not None:
+            call.exact_protocols = (*call.exact_protocols, (receiver, methods))
         else:
-            types.append(analyzed_value_type(argument))
+            types.append(value_type)
 
     seen = set()
     protocols = []
@@ -1148,7 +1153,7 @@ def javascript_format_protocols(arguments, methods):
 
     for value_type in types:
         retain(value_type, methods)
-    return protocols, empty_display or any(
+    return protocols, empty_display or bool(call.exact_protocols) or any(
         not member.container.scope.is_builtins
         or member.generic_name in {"object", "type", "list", "dict", "set"}
         for member, _ in seen
@@ -1943,7 +1948,9 @@ class _CallAnalysis:
 
     def print_arguments(self, *, joined, fallback, writer):
         result = self.standard()
-        protocols, needs_renderer = javascript_format_protocols(result.args, ("__str__", "__repr__"))
+        protocols, needs_renderer = javascript_format_protocols(
+            self.visitor, result, result.args, ("__str__", "__repr__")
+        )
         if not joined and not needs_renderer:
             return result
         # Tuples need a distinct formatter because JS erases them to arrays.
@@ -5781,6 +5788,15 @@ class InferenceVisitor(ast.NodeVisitor):
     def resolve_implicit_attribute(self, node, value):
         return analyzed_value_type(value).find(node.attr)
 
+    def exact_receiver(self, node, cls):
+        if (not isinstance(node, (ast.Name, ast.Call)) or not isinstance(cls, Class)
+                or not cls.subclasses or cls.container.scope.is_builtins):
+            return None
+        if self.func.field_flow is None:
+            self.func.field_flow = FieldFlow(self.func)
+        flow = self.func.field_flow
+        return flow.exact_class(flow.origin(node))
+
     def checked_receiver(self, node, value, optional, present):
         obj = present("$receiver", self.scope, self.func)
         apply_representation(obj, narrowed_representation(optional, analyzed_representation(value), present))
@@ -6181,14 +6197,8 @@ class InferenceVisitor(ast.NodeVisitor):
                     parameters=tuple(getattr(param, "representation", None) for param in attr.params),
                     result=result_representation,
                 ))
-            if (not union_functions and attr.is_method
-                    and isinstance(node.value, ast.Name) and isinstance(value_obj, Instance)
-                    and isinstance(value_obj.cls, Class) and value_obj.cls.subclasses
-                    and not value_obj.cls.container.scope.is_builtins):
-                if self.func.field_flow is None:
-                    self.func.field_flow = FieldFlow(self.func)
-                flow = self.func.field_flow
-                owner = flow.exact_class(flow.origin(node.value))
+            if not union_functions and attr.is_method and isinstance(value_obj, Instance):
+                owner = self.exact_receiver(node.value, value_obj.cls)
                 attribute.exact_receiver = owner is not None and owner.find_attrs(node.attr) is attr
             runtime_dependency = self.function_reference(attr, node)
             if runtime_dependency is not None:
@@ -16543,6 +16553,8 @@ class CallGraphVisitor(ast.NodeVisitor):
             self.enter_virtual(method)
         for receiver_type, names in node.runtime_protocols:
             self.retain_runtime_protocol(receiver_type, names)
+        for cls, names in node.exact_protocols:
+            self.enter_runtime_protocol(cls, names)
         for method in node.generated_methods:
             self.enter(method)
         for method in node.generated_virtual_methods:
@@ -17390,7 +17402,7 @@ class JavaScriptInferenceVisitor(InferenceVisitor):
     def dispatch_dunder_call(self, builtin, method_name, args, keywords):
         result = super().dispatch_dunder_call(builtin, method_name, args, keywords)
         if method_name == "__repr__":
-            protocols, _ = javascript_format_protocols(args, ("__repr__",))
+            protocols, _ = javascript_format_protocols(self, result, args, ("__repr__",))
             # Dunder lowering can move the operand to the method receiver.
             result.runtime_protocols = (*result.runtime_protocols, *protocols)
         return result
