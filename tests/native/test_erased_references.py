@@ -301,9 +301,9 @@ def test_erased_reference_casts_and_stale_field_proofs_are_checked(tmp_path, opt
             if isinstance(box.value, str):
                 change(box)
                 try:
-                    # Native checks the invalidated proof at the load; Python
-                    # rejects the same str+bytes operation at concatenation.
-                    result += "prefix:" + box.value
+                    # The previous guard expired at change(). Native checks
+                    # the explicit cast; CPython fails at concatenation.
+                    result += "prefix:" + cast(str, box.value)
                 except TypeError:
                     result += "stale"
             result += cast(bytes, box.value).decode()

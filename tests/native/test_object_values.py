@@ -158,6 +158,7 @@ def test_generated_dataclass_init_does_not_run_the_base_initializer(tmp_path, op
 @pytest.mark.parametrize("optimize", [0, 2])
 def test_mutated_object_field_does_not_reuse_stale_class_proof(tmp_path, optimize):
     result = LLVM().assert_matches_python('''
+        from typing import cast
         from pyjs.native import gc_collect
 
         class Box:
@@ -176,10 +177,8 @@ def test_mutated_object_field_does_not_reuse_stale_class_proof(tmp_path, optimiz
             if isinstance(holder.item, Box):
                 clear(holder)
                 try:
-                    return str(holder.item.value)
-                # CPython fails at attribute use; native checked typing fails
-                # earlier, when loading the stale object-typed field.
-                except Exception:
+                    return str(cast(Box, holder.item).value)
+                except (TypeError, AttributeError):
                     return "stale class proof rejected"
             return "missing branch"
     ''', directory=tmp_path, optimize=optimize, sanitizers=("address", "undefined"))

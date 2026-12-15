@@ -45,6 +45,7 @@ def local(value: {annotation}) -> str:
 def field(holder: Holder) -> str:
     if isinstance(holder.value, (Item, Other)):
         gc_collect()
+        assert isinstance(holder.value, (Item, Other))
         return holder.value.label()
     return "rest"
 def main() -> str:
@@ -354,10 +355,9 @@ def inspect_object(value: object) -> str:
 def stale(holder: Holder) -> str:
     if isinstance(holder.value, Item):
         argument(holder)
-        try:
+        if isinstance(holder.value, Item):
             return str(holder.value.count)
-        except (TypeError, AttributeError):
-            return "stale"
+        return "stale"
     return "plain"
 
 def main() -> str:
