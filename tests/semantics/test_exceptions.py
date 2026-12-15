@@ -100,6 +100,126 @@ def test_inline_closure_captures_receiver_and_arguments_per_call(domain):
     ''')
 
 
+def test_inline_template_await_preserves_caller_timing_and_loop_captures():
+    assert_semantics('''
+        import asyncio
+        from collections.abc import Callable
+        from pyjs import js
+
+        @js
+        class Number:
+            def __init__(self, n: int):
+                self.n = n
+
+            @js.inline("(await Promise.resolve(0), queueMicrotask(() => console.log('tick')), () => {self}.n)")
+            def reader(self) -> Callable[[], int]:
+                asyncio.get_running_loop().call_soon(print, "tick")
+                return lambda: self.n
+
+            @js.inline("(await Promise.resolve({self}.n)) + 1")
+            async def increment(self) -> int:
+                return self.n + 1
+
+        @js.inline("Promise.resolve()")
+        async def pause() -> None:
+            await asyncio.sleep(0)
+
+        @js
+        async def check(item: Number | None) -> None:
+            try:
+                print(await item.increment())
+            except AttributeError:
+                print("missing")
+
+        @js
+        async def main() -> None:
+            readers: list[Callable[[], int]] = []
+            for n in range(2):
+                readers.append(Number(n).reader())
+                print("after", n)
+                await pause()
+            print(readers[0](), readers[1]())
+            await check(Number(4))
+            await check(None)
+
+        asyncio.run(main())
+    ''')
+
+
+def test_async_inline_capture_scopes():
+    assert_semantics('''
+        import asyncio
+        from collections.abc import Callable
+        from pyjs import js
+
+        @js
+        class Number:
+            def __init__(self, n: int):
+                self.n = n
+
+            @js.inline("() => {self}.n")
+            def reader(self) -> Callable[[], int]:
+                return lambda: self.n
+
+        @js
+        def keep(readers: list[Callable[[], int]], read: Callable[[], int]) -> bool:
+            readers.append(read)
+            return read() < 2
+
+        @js
+        async def main() -> None:
+            readers = [Number(n).reader() for n in range(2)]
+            print(readers[0](), readers[1]())
+            saved: list[Callable[[], int]] = []
+            n = 0
+            while keep(saved, Number(n).reader()):
+                n += 1
+            print(saved[0](), saved[1](), saved[2]())
+
+        asyncio.run(main())
+    ''')
+
+
+def test_checked_inline_template_yields_in_the_calling_generator():
+    assert_semantics('''
+        from collections.abc import Iterable
+        from pyjs import js
+
+        @js
+        class Number:
+            def __init__(self, n: int):
+                self.n = n
+
+            @js.inline("((yield {self}.n), {self}.n + 1)")
+            def step(self) -> int:
+                return self.n + 1
+
+        @js
+        def values(item: Number | None) -> Iterable[int]:
+            try:
+                yield item.n
+                yield item.step()
+            except AttributeError:
+                yield -1
+
+        @values.client
+        def values(item: Number | None) -> Iterable[int]:
+            try:
+                yield item.step()
+            except AttributeError:
+                yield -1
+
+        @js
+        def main() -> None:
+            for value in values(Number(4)):
+                print(value)
+            for value in values(None):
+                print(value)
+
+        main()
+    ''')
+
+
 def test_inline_captures_evaluate_expansions_before_later_operands():
     assert_semantics('''
         from collections.abc import Callable

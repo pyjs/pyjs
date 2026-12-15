@@ -942,6 +942,8 @@ class Transpiler(_Unparser):
         self.direct_call_target = None
         self.comparison_bindings = {}
         self.awaited_comparisons = {}
+        self.inline_bindings = {}
+        self.loop_bindings = {}
 
     @contextmanager
     def caught_exception(self, name):
@@ -1093,6 +1095,7 @@ class Transpiler(_Unparser):
         # scope. Nested comparisons still use the caller's allocated locals.
         transpiler.comparison_bindings = self.comparison_bindings
         transpiler.awaited_comparisons = self.awaited_comparisons
+        transpiler.inline_bindings = self.inline_bindings
         transpiler.temporary_index = self.temporary_index
         transpiler.virtual_method_cache = self.virtual_method_cache
         if isinstance(node, (ast.IfExp, ast.JoinedStr, ast.Await)):
@@ -1445,19 +1448,64 @@ class Transpiler(_Unparser):
         if self.exporter is not None and isinstance(func.container, Module):
             self.fill(self.exporter(javascript_identifier(node.name)))
 
+    @staticmethod
+    def capture_inline_operands(node):
+        return (isinstance(node.func, Attribute) and isinstance(node.func.value, CheckedReceiver)
+                or callable_member(analyzed_value_type(node)) is not None)
+
     def declare_expression_locals(self, body):
-        def walk(node):
+        suspends = self.current_function.is_async or self.current_function.is_generator
+
+        def needs_bindings(node):
+            return (suspends and isinstance(node, Call)
+                    and getattr(getattr(node.func, "obj", None), "inline_decorator", None)
+                    and self.capture_inline_operands(node))
+
+        def walk(node, bindings):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                 return
-            if isinstance(node, ChainedCompare) and any(isinstance(value, ast.Await) for value in ast.walk(node)):
+            if suspends and isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                # Only the outer iterable runs in this activation. The map,
+                # filter or generator body captures its own operands per call.
+                walk(node.generators[0].iter, bindings)
+                return
+            if suspends and isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+                local = []
+                if isinstance(node, ast.While):
+                    walk(node.test, local)
+                else:
+                    walk(node.iter, bindings)
+                    walk(node.target, local)
+                for statement in node.body:
+                    walk(statement, local)
+                for statement in node.orelse:
+                    walk(statement, bindings)
+                if local:
+                    self.loop_bindings[node] = ", ".join(local)
+                return
+            if needs_bindings(node):
+                # A template can itself await or yield. Keep it in the caller
+                # without wrapping it in a function or adding a suspension.
+                names = [self.temporary_name("receiver")] if isinstance(node.func, Attribute) else []
+                names.extend(self.temporary_name("arg") for _ in node.args)
+                names.extend(self.temporary_name("arg") for kw in node.keywords if kw.arg is not None)
+                self.inline_bindings[node] = names
+                bindings.extend(names)
+            if isinstance(node, ChainedCompare) and any(
+                isinstance(value, (ast.Await, ast.Yield)) or needs_bindings(value)
+                for value in ast.walk(node)
+            ):
                 names = [self.temporary_name("compare") for _ in node.temporaries]
                 self.awaited_comparisons[node] = names
                 self.fill("var " + ", ".join(names) + ";")
             for child in ast.iter_child_nodes(node):
-                walk(child)
+                walk(child, bindings)
 
+        bindings = []
         for statement in body:
-            walk(statement)
+            walk(statement, bindings)
+        if bindings:
+            self.fill("let " + ", ".join(bindings) + ";")
 
     def record_function_scope(self, func, node, generated_start):
         if (
@@ -1966,14 +2014,14 @@ class Transpiler(_Unparser):
             # Bind checked receivers before arguments. A template returning a
             # closure must also capture its operands per call, not the loop's
             # last values. Keep argument awaits and yields in the caller.
-            capture = (isinstance(node.func, Attribute) and isinstance(node.func.value, CheckedReceiver)
-                       or callable_member(analyzed_value_type(node)) is not None)
+            capture = self.capture_inline_operands(node)
+            bindings = self.inline_bindings.get(node)
             operands = {}
 
             def operand(value, prefix="arg"):
                 if not capture:
                     return value
-                name = self.temporary_name(prefix)
+                name = bindings[len(operands)] if bindings else self.temporary_name(prefix)
                 operands[name] = value
                 return name
 
@@ -2061,6 +2109,9 @@ class Transpiler(_Unparser):
                 src = normalize_numeric_expression(f"({src})", result_format)
             if len(operands) == 1 and src in operands:
                 self.write(operands[src])
+            elif bindings:
+                assignments = ", ".join(f"{name} = {value}" for name, value in operands.items())
+                self.write(f"({assignments}, {src})")
             elif operands:
                 self.write(f"(({', '.join(operands)}) => ({src}))({', '.join(operands.values())})")
             elif operator_precedence is None:
@@ -2988,9 +3039,15 @@ class Transpiler(_Unparser):
 
     def visit_While(self, node):
         completed = self.loop_else_flag(node)
-        self.fill("while ")
-        with self.delimit("(", ")"):
+        if bindings := self.loop_bindings.get(node):
+            # for-let gives closures a fresh binding even in the condition.
+            self.fill(f"for (let {bindings}; ")
             self.traverse(node.test)
+            self.write(";)")
+        else:
+            self.fill("while ")
+            with self.delimit("(", ")"):
+                self.traverse(node.test)
         self.loop_else_stack.append(completed)
         try:
             with self.block():
@@ -3147,6 +3204,8 @@ class Transpiler(_Unparser):
         self.loop_else_stack.append(completed)
         try:
             with self.block():
+                if bindings := self.loop_bindings.get(node):
+                    self.fill(f"let {bindings};")
                 self.traverse(node.body)
         finally:
             self.loop_else_stack.pop()
@@ -3186,6 +3245,8 @@ class Transpiler(_Unparser):
         self.loop_else_stack.append(completed)
         try:
             with self.block():
+                if bindings := self.loop_bindings.get(node):
+                    self.fill(f"let {bindings};")
                 self.fill("var ")
                 self.traverse(node.target)
                 self.write(f" = {index};")
