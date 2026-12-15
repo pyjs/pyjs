@@ -27,6 +27,7 @@ Features may overlap when that makes an application more realistic.
 | [Calculator](calculator/) | Universal app | Web, PWA, Android, SSR, state |
 | [Components](components/) | UI reference | Widgets, forms, navigation |
 | [Notes](notes/) | Personal app | Web, Android, drag/drop, restore |
+| [Tasks](todo/) | Offline edits | Django sync, web, Android, native replay |
 | [Home screen widget](homescreen_widget/) | Android sample | RemoteViews |
 | [Chat](chat/) | Real-time starter | WebSockets, multi-window, plans |
 | [Store](store/) | Business app | Django, JSON:API, streams, cursor feeds |
@@ -38,14 +39,17 @@ Run an application with its module name, for example:
 python -m pyjs_examples.calculator
 python -m pyjs_examples.components
 python -m pyjs_examples.notes
+python -m pyjs_examples.todo
 python -m pyjs_examples.chat
 python -m pyjs_examples.store
 ```
 
-Install `pyjs-examples[store]` before running Store from a release package.
+From a release package, install `pyjs-examples[store]` for Store or
+`pyjs-examples[todo]` for Tasks.
 
-Calculator and Notes accept `--android` to build and launch their direct-JVM
-Android versions. Their default command serves the web version.
+Calculator, Notes and Tasks accept `--android` to build and launch their
+direct-JVM Android versions. Their default command serves the web version.
+Keep the Tasks server running to sync with the emulator.
 
 Home screen widget is a direct-JVM example rather than a template application.
 Its local README shows the small build command for its signed APK.

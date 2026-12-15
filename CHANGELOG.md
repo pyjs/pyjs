@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The Tasks example shares offline editing and sync logic between a browser
+  and a native Android app backed by Django. A small LLVM executable replays
+  the same edits locally.
+
 - Android gesture handlers can read the system touch-and-hold delay with
   `long_press_timeout()`, invoke a view's native `performLongClick()`, and
   cancel queued gestures through the native pending-input lifecycle.

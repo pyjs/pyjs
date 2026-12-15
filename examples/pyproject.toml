@@ -34,6 +34,7 @@ Homepage = "https://github.com/pyjs/pyjs"
 Source = "https://github.com/pyjs/pyjs"
 
 [project.optional-dependencies]
+todo = ["django>=6.0,<6.2"]
 store = [
     "django>=6.0,<6.2",
     "pydantic>=2,<3",
@@ -66,6 +67,7 @@ packages = [
     "pyjs_examples.notes",
     "pyjs_examples.space_invaders",
     "pyjs_examples.store",
+    "pyjs_examples.todo",
     "pyjs_examples.homescreen_widget",
 ]
 
@@ -95,6 +97,7 @@ packages = [
     "tests/*.py",
 ]
 "pyjs_examples.homescreen_widget" = ["README.md", "res/**/*.xml"]
+"pyjs_examples.todo" = ["README.md", "res/xml/*.xml", "tests/*.py"]
 
 [tool.pytest.ini_options]
 testpaths = [
@@ -104,6 +107,7 @@ testpaths = [
     "notes/tests",
     "space_invaders/tests",
     "store/tests",
+    "todo/tests",
 ]
 
 [tool.uv.sources]

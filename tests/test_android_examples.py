@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 
-@pytest.mark.parametrize("example", ["calculator", "notes"])
+@pytest.mark.parametrize("example", ["calculator", "notes", "todo"])
 def test_android_flag_launches_without_web_server(monkeypatch, example):
     package = "pyjs_examples." + example
     build = importlib.import_module(package + ".android_build")
@@ -24,7 +24,7 @@ def test_android_flag_launches_without_web_server(monkeypatch, example):
     launch.assert_called_once_with()
 
 
-@pytest.mark.parametrize("example", ["calculator", "notes"])
+@pytest.mark.parametrize("example", ["calculator", "notes", "todo"])
 def test_examples_reject_the_retired_android_flag(monkeypatch, capsys, example):
     package = "pyjs_examples." + example
     monkeypatch.setattr("sys.argv", [package, "--android-jvm"])

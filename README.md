@@ -252,6 +252,7 @@ full-stack applications:
 | [Calculator](examples/calculator/) | Universal app | Web, PWA, Android, SSR |
 | [Components](examples/components/) | UI reference | Widgets, forms, routing |
 | [Notes](examples/notes/) | Personal app | Android, drag/drop, restore |
+| [Tasks](examples/todo/) | Offline edits | Django, web, Android, LLVM |
 | [Chat](examples/chat/) | Real-time starter | WebSockets, multi-window |
 | [Store](examples/store/) | Business app | Django, JSON:API, streams, themes |
 | [Space Invaders](examples/space_invaders/) | GPU game | WebGPU, render tests |
