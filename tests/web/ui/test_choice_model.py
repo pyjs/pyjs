@@ -158,13 +158,19 @@ async def test_choice_model_errors_focus_the_visible_control_without_losing_sele
         assert not picker.is_open
 
 
+async def wait_for_both_choices(page):
+    await page.wait_for("""(() => {
+        const fields = document.querySelectorAll('[data-values]');
+        return fields.length === 2 && Array.from(fields).every(field => field._initialized);
+    })()""", "both choice controls hydrated")
+
+
 def test_hydrated_choice_labels_and_validation_focus_visible_controls(tmp_path):
     async def scenario():
         path = write_page(tmp_path / "labels.html", labeled_choices)
         async with Browser() as browser:
             page = await browser.new_page(path.as_uri())
-            await page.wait_for('Array.from(document.querySelectorAll("[data-values]"))'
-                                '.every(field => field._initialized)', "hydration")
+            await wait_for_both_choices(page)
             for kind in ("select", "search"):
                 scope = '[data-test="' + kind + '-form"]'
                 assert await page.evaluate('document.querySelector(\'' + scope + ' label\').control === '
@@ -226,6 +232,7 @@ def test_same_form_hydrates_independent_controls(tmp_path):
         path = write_page(tmp_path / "pair.html", editor_pair)
         async with Browser() as browser:
             page = await browser.new_page(path.as_uri())
+            await wait_for_both_choices(page)
             for name in ("first", "second"):
                 scope = "#" + name
                 picker = ChoiceView(page, "Region", within=scope)

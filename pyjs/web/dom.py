@@ -2,6 +2,7 @@ import weakref
 from collections.abc import Iterator
 
 from pyjs import js, nojs
+from pyjs.decorators import configure_js
 from pyjs.web._dom_storage import (
     _AttributeItems,
     _child_offset,
@@ -1941,6 +1942,7 @@ class Window(EventTarget):
 
 window = Window()
 js.native(window)
+configure_js(window, host="browser")
 
 
 @js.native
@@ -2064,6 +2066,7 @@ class Location:
 
 location = Location()
 js.native(location)
+configure_js(location, host="browser")
 
 
 @js.dictionary
@@ -3080,6 +3083,7 @@ class Document(Node):
 
 document = Document()
 js.native(document)
+configure_js(document, host="browser")
 
 
 @js.native

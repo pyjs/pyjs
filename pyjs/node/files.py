@@ -5,6 +5,7 @@ lifetime, path policy, backups and recovery. In particular O_NOFOLLOW protects
 the final path component only; ancestor directories remain the caller's concern.
 """
 from pyjs import js
+from pyjs.decorators import configure_js
 from pyjs.javascript import Uint8Array
 from pyjs.node import DirectoryEntry, FileInfo
 
@@ -67,3 +68,8 @@ def fsync(descriptor: int) -> None: ...
 @js.inline("require('node:fs').linkSync({source}, {target})")
 def link(source: str, target: str) -> None:
     """Create a hard link; an existing target is never replaced."""
+
+
+for _operation in (open_directory, open_readonly, _open_readonly, lstat, fstat, read_into, fsync, link):
+    configure_js(_operation, host="node")
+del _operation

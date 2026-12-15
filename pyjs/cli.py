@@ -1,7 +1,9 @@
+import annotationlib
 import argparse
 import asyncio
 import importlib
 import importlib.util
+import inspect
 import json
 import os
 import runpy
@@ -11,14 +13,16 @@ import sys
 import textwrap
 import tomllib
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import resources
 from pathlib import Path
 
 from pyjs.analysis.analyzer import release_compilation
 from pyjs.analysis.diagnostics import CompilationError, format_compilation_error
+from pyjs.analysis.entry import prepare_entry
 from pyjs.docs.cli import add_parser as add_docs_parser
 from pyjs.docs.cli import run as run_docs
+from pyjs.javascript.console import node_console, terminal_source
 from pyjs.javascript.source import SourceCompilation, compile_source
 from pyjs.javascript.transpiler import (
     bundle_with_source_map,
@@ -51,6 +55,7 @@ from pyjs.tooling.perf import (
     javascript_benchmark,
     run_python,
 )
+from pyjs.tooling.source_context import source_path
 
 SUBCOMMANDS = {
     "lsp",
@@ -75,7 +80,8 @@ class DirectInput:
 
 def _add_direct_options(command: argparse.ArgumentParser) -> None:
     execution = command.add_argument_group("Python-like direct execution")
-    execution.add_argument("--target", choices=("js", "native"), default="js")
+    execution.add_argument("--target", choices=("js", "native", "jvm"), default="js")
+    execution.add_argument("--entry", help="native or JVM entry function (default: main)")
     input_group = execution.add_mutually_exclusive_group()
     input_group.add_argument(
         "-c",
@@ -153,9 +159,10 @@ def parser() -> argparse.ArgumentParser:
     lsp.add_argument("--root", type=Path, default=Path.cwd(), help="project root and execution directory")
     lsp.add_argument("--python", type=Path, help="Python interpreter with PyJS and project dependencies")
 
-    build = subcommands.add_parser("build", help="build a browser application or native executable")
-    build.add_argument("--target", choices=("js", "native", "electron", "node"), default="js")
-    build.add_argument("-o", "--output", type=Path, help="native executable, Node .cjs file, or Electron application directory")
+    build = subcommands.add_parser("build", help="build a browser, native, JVM, Node or Electron application")
+    build.add_argument("--target", choices=("js", "native", "jvm", "electron", "node"), default="js")
+    build.add_argument("--entry", help="native or JVM entry function (default: main)")
+    build.add_argument("-o", "--output", type=Path, help="native executable, JVM .jar, Node .cjs, or Electron directory")
     build.add_argument(
         "module",
         help="module (or native Python file), optionally followed by :function",
@@ -354,16 +361,25 @@ def _direct_input(args, command_parser: argparse.ArgumentParser) -> DirectInput:
 
 
 def _compile_direct(program: DirectInput) -> SourceCompilation:
-    return compile_source(
-        program.source,
-        filename=program.filename,
-        module_name=program.module_name,
-    )
+    source, entry = prepare_entry(program.source, program.filename, "main", allow_script=True)
+    with node_console.set(host := set()):
+        compilation = compile_source(source, filename=program.filename,
+                                     module_name=program.module_name if program.module_name != "__main__" else "__pyjs_main__",
+                                     entry_point=entry, script_launcher=entry != "main")
+    return replace(compilation, terminal_input="input" in host)
 
 
-def _executable_javascript(compilation: SourceCompilation) -> str:
-    return compilation.javascript + textwrap.dedent("""\
-    Promise.resolve(__pyjsEntry__.main()).catch((error) => {
+def _executable_javascript(compilation: SourceCompilation, *, use_result=True) -> str:
+    host = terminal_source(commonjs=False) if compilation.terminal_input else ""
+    invoke = f"\nPromise.resolve(__pyjsEntry__.{compilation.entry_point.name}())"
+    if use_result:
+        invoke += textwrap.dedent("""\
+        .then((result) => {
+          if (typeof result === "string") process.stdout.write(result);
+          else if (typeof result === "number" && Number.isInteger(result)) process.exitCode = result & 255;
+        })""")
+    return host + compilation.javascript + invoke + textwrap.dedent("""\
+    .catch((error) => {
       console.error(error);
       process.exitCode = 1;
     });
@@ -382,16 +398,22 @@ def _direct(args, command_parser: argparse.ArgumentParser) -> int:
         command_parser.error("--samples must be positive and --warmups cannot be negative")
 
     try:
+        if args.target == "jvm":
+            from pyjs.java.cli import run
+            return run(args, lambda: _direct_input(args, command_parser), command_parser)
+        if args.entry and args.target != "native":
+            command_parser.error("--entry requires --target native or jvm")
         if args.target == "native":
             from pyjs.native.cli import run
 
             return run(args, lambda: _direct_input(args, command_parser), command_parser)
         program = _direct_input(args, command_parser)
-        compilation = _compile_direct(program)
+        with source_path(program, is_file=args.source not in (None, "-")):
+            compilation = _compile_direct(program)
     except Exception as error:
         return _compilation_error(error, args)
 
-    javascript = _executable_javascript(compilation)
+    javascript = _executable_javascript(compilation, use_result=not args.perf)
     if source_only:
         _print_sources(
             program,
@@ -401,10 +423,16 @@ def _direct(args, command_parser: argparse.ArgumentParser) -> int:
         )
         return 0
     if args.perf:
+        if compilation.terminal_input:
+            command_parser.error("--perf cannot replay interactive input")
         return _perf(args, program, compilation, javascript, command_parser)
 
     node = Node()
     try:
+        if compilation.terminal_input and not args.json:
+            if args.v:
+                _print_sources(program, compilation, include_dependencies=False)
+            return node.run_interactive(javascript).returncode
         result = node.run_javascript(javascript)
     except (OSError, RuntimeError) as error:
         command_parser.error(str(error))
@@ -596,7 +624,7 @@ def _print_sources(
 
 def _perf(args, program, compilation, javascript, command_parser) -> int:
     node = Node()
-    python_entry = compilation.analysis.module.main
+    python_entry = getattr(compilation.analysis.module, compilation.entry_point.name)
     python_stdout, python_stderr, python_error = run_python(python_entry)
     try:
         node_result = node.run_javascript(javascript)
@@ -622,6 +650,7 @@ def _perf(args, program, compilation, javascript, command_parser) -> int:
             javascript_loops = _benchmark_javascript(
                 node,
                 compilation.javascript,
+                entry=compilation.entry_point.name,
                 is_async=compilation.entry_point.is_async,
                 loops=None,
                 samples=0,
@@ -642,6 +671,7 @@ def _perf(args, program, compilation, javascript, command_parser) -> int:
         node_benchmark = _benchmark_javascript(
             node,
             compilation.javascript,
+            entry=compilation.entry_point.name,
             is_async=compilation.entry_point.is_async,
             loops=loops,
             samples=args.samples,
@@ -732,6 +762,7 @@ def _benchmark_javascript(
     node: Node,
     source: str,
     *,
+    entry: str = "main",
     is_async: bool,
     loops: int | None,
     samples: int,
@@ -739,6 +770,7 @@ def _benchmark_javascript(
 ) -> Benchmark:
     benchmark_source = javascript_benchmark(
         source,
+        entry=entry,
         is_async=is_async,
         loops=loops,
         samples=samples,
@@ -757,6 +789,8 @@ def _benchmark_javascript(
 
 
 def _build(args, command_parser: argparse.ArgumentParser) -> int:
+    if args.entry and args.target not in {"native", "jvm"}:
+        command_parser.error("--entry requires --target native or jvm")
     if args.target != "electron" and (args.electron_runtime or args.electron_host):
         command_parser.error("--electron-runtime and --electron-host require --target electron")
     if args.target == "node":
@@ -792,9 +826,7 @@ def _build(args, command_parser: argparse.ArgumentParser) -> int:
             command_parser.error(str(error))
         print(f"Run: {executable}")
         return 0
-    if args.target == "native":
-        from pyjs.native.cli import build
-
+    if args.target in {"native", "jvm"}:
         target, separator, entry = args.module.rpartition(":")
         # Only an identifier can be an entry suffix. In particular, do not
         # split the drive letter from a Windows Python filename.
@@ -805,8 +837,15 @@ def _build(args, command_parser: argparse.ArgumentParser) -> int:
             code=None, module=None if is_file else target, source=target if is_file else None,
         )
         try:
+            if separator and args.entry and entry != args.entry:
+                command_parser.error("conflicting entry names in --entry and :function")
+            name = args.entry or entry or "main"
+            if args.target == "jvm":
+                from pyjs.java.cli import build
+                return build(args, lambda: _direct_input(inputs, command_parser), command_parser, name, is_file)
+            from pyjs.native.cli import build
             return build(args, lambda: _direct_input(inputs, command_parser), command_parser, is_file=is_file,
-                         entry=entry if separator else "main", wrap=False if separator else None)
+                         entry=name, wrap=False)
         except Exception as error:
             return _compilation_error(error, args)
     if args.output is not None:
@@ -837,6 +876,18 @@ def _build_browser(args, command_parser: argparse.ArgumentParser, directory: Pat
 
     module = importlib.import_module(module_name)
     entry_point = getattr(module, entry)
+    browser_only = False
+    if args.include_main and not args.only_js:
+        signature = inspect.signature(entry_point, annotation_format=annotationlib.Format.FORWARDREF)
+        # A declared procedure is the browser launcher, not a server-side renderer.
+        browser_only = signature.return_annotation in (None, type(None), "None")
+        if browser_only:
+            if entry_args:
+                command_parser.error("--args supplies server-render arguments; a browser procedure takes none")
+            try:
+                signature.bind()
+            except TypeError as error:
+                command_parser.error(f"browser entry must be callable without arguments: {error}")
     file_stem = f"{module_name}.{entry}"
 
     js_file_name = f"{file_stem}.js"
@@ -881,7 +932,8 @@ def _build_browser(args, command_parser: argparse.ArgumentParser, directory: Pat
     (directory / css_file_name).write_text(css, encoding="utf-8")
 
     script_type = "module" if generated.npm_imports else "text/javascript"
-    html = page(entry_point(*entry_args), js_file_name, css_file_name, script_type)
+    body = "" if browser_only else entry_point(*entry_args)
+    html = page(body, js_file_name, css_file_name, script_type)
     html_file_name = f"{file_stem}.html"
     print(f"Writing {module_name}:{entry} HTML to {directory / html_file_name}")
     (directory / html_file_name).write_text(html, encoding="utf-8")

@@ -1259,9 +1259,17 @@ class Transpiler(_Unparser):
             else:
                 self.traverse(node.bases[0])
         with self.block():
+            preserve_name = class_name != node.name
             for member in node.body:
                 if self.include_object(member.obj):
+                    # Static members called name replace JS Function.name.
+                    if member.obj.name == "name" and (
+                        isinstance(member, ast.AnnAssign) or getattr(member.obj, "is_static", False)
+                    ):
+                        preserve_name = True
                     self.traverse(member)
+            if preserve_name:
+                self.fill(f"static get $pyjsName() {{ return {node.name!r}; }}")
             init = node.obj.init
             explicit_hydrate = node.obj.find_attrs(
                 "_hydrate",
@@ -1383,6 +1391,10 @@ class Transpiler(_Unparser):
         self.maybe_newline()
         func = node.obj
         assert not (func.is_generator and is_async)
+        guard_repr = (func.name == "__repr__" and func.has_synthetic_source
+                      and func.cls is not None and func.cls.is_dataclass)
+        if guard_repr:
+            self.fill("static #reprActive = new globalThis.WeakSet();")
         is_custom_element_init = (
             func.name == "__init__"
             and func.is_method
@@ -1438,6 +1450,18 @@ class Transpiler(_Unparser):
                 for line in func_lines:
                     if line:
                         self.fill(line)
+            elif guard_repr:
+                # A field may re-enter this generated method through a new
+                # repr_value call, outside the enclosing container's stack.
+                self.fill(f"const $active = {javascript_identifier(func.cls.name)}.#reprActive;")
+                self.fill("if ($active.has(this)) return '...';")
+                self.fill("$active.add(this);")
+                self.fill("try")
+                with self.block():
+                    self.traverse(node.body)
+                self.write(" finally")
+                with self.block():
+                    self.fill("$active.delete(this);")
             else:
                 self.declare_expression_locals(node.body)
                 if node.args.kwarg is not None:
@@ -1842,19 +1866,11 @@ class Transpiler(_Unparser):
 
         if (getattr(node, "reverse", False) and isinstance(call_target, Function)
                 and isinstance(node.func, (Name, Attribute))):
-            # Forwarded methods and generic iterable membership carry the
-            # receiver in args[0]; ordinary methods keep it in the Attribute.
             helper_call = isinstance(node.func, Name)
             forwarded = getattr(node, "forwarded_func", None)
             static_helper = (helper_call and isinstance(forwarded, Attribute)
                              and forwarded.obj.is_staticmethod)
-            if static_helper:
-                # A static protocol receives only the needle, but evaluating
-                # its container still belongs to the source comparison.
-                sources = (node.args[0], forwarded.value)
-            else:
-                sources = ((node.args[1], node.args[0]) if helper_call
-                           else (node.args[0], node.func.value))
+            sources = node.reversed_operands()
             # A constant left operand cannot observe right-operand effects.
             # Attributes are not generally pure: they may invoke getters.
             # Static forwarding additionally needs the otherwise omitted
@@ -1914,11 +1930,7 @@ class Transpiler(_Unparser):
         if (numeric_cast := getattr(node, "numeric_cast", None)) is not None:
             argument = node.args[0]
             source_format = analyzed_numeric_format(argument)
-            source_is_bigint = (
-                source_format is not None
-                and source_format.kind == "integer"
-                and source_format.bits == 64
-            )
+            source_is_bigint = is_int64_format(source_format)
             if numeric_cast.kind == "float":
                 if numeric_cast.bits == 32:
                     self.write("Math.fround(")
@@ -1935,15 +1947,18 @@ class Transpiler(_Unparser):
                 return
             literal = integer_literal(getattr(argument, "python_node", argument))
             if numeric_cast.bits == 64:
-                if literal is not None:
-                    self.write(f"BigInt.asIntN(64,BigInt('{literal}'))")
+                if isinstance(argument, Constant) and type(argument.value) is int:
+                    number = wrapped_integer_value(argument.value, numeric_cast)
+                    self.write(f"({number}n)" if number < 0 else f"{number}n")
                     return
-                self.write(
-                    "BigInt.asIntN(64,((value)=>typeof value==='bigint'?"
-                    "value:BigInt(Math.trunc(value)))("
-                )
+                method = "asIntN" if numeric_cast.signed else "asUintN"
+                self.write(f"BigInt.{method}(64,")
+                if not source_is_bigint:
+                    self.write("BigInt(")
                 self.visit_call_arg(argument)
-                self.write("))")
+                if not source_is_bigint:
+                    self.write(")")
+                self.write(")")
                 return
             if literal is not None and abs(literal) > 2**53 - 1:
                 method = "asIntN" if numeric_cast.signed else "asUintN"
@@ -2053,20 +2068,28 @@ class Transpiler(_Unparser):
                 self_ = operand(self.isolated_visit(node.func.value, self_precedence), "receiver")
             elif isinstance(node.func.obj, Class):
                 self_ = node.func.obj._self
+            protocols = getattr(node, "inline_argument_protocols", ())
             arguments = []
             snapshot = None
-            for arg in node.args:
-                if not capture or not isinstance(arg, ast.Starred):
+            starred_sources = {}
+            for i, arg in enumerate(node.args):
+                if not isinstance(arg, ast.Starred):
                     arguments.append(operand(self.isolated_call_arg(arg, argument_precedence)))
+                elif not capture:
+                    source = self.isolated_call_arg(arg, argument_precedence)
+                    starred_sources[i] = f"[{source}]"
+                    arguments.append(source)
                 elif node.keywords and deferred_star(node):
                     name = operand(self.isolated_call_arg(arg.value))
                     adapter = self.iterable_adapter_type(arg.value)
                     iterable = iterable_source(name, adapter) if adapter else name
                     snapshot = f"{name} = [...{iterable}]"
+                    starred_sources[i] = name
                     arguments.append("..." + name)
                 else:
                     source = self.isolated_call_arg(arg, argument_precedence)
-                    arguments.append("..." + operand(f"[{source}]"))
+                    starred_sources[i] = operand(f"[{source}]")
+                    arguments.append("..." + starred_sources[i])
             src = decorator_func.rewrite_call(
                 arguments,
                 [
@@ -2093,21 +2116,14 @@ class Transpiler(_Unparser):
                     analyzed_representation(arg) for arg in node.args
                 ],
                 arg_item_representations=[
-                    (
-                        protocol.item_representation
-                        if (protocol := analyzed_iterable_protocol(arg)) is not None
-                        else None
-                    )
-                    for arg in node.args
+                    protocol.item_representation if protocol is not None else None
+                    for protocol in protocols
                 ],
                 arg_item_formats=[
-                    (
-                        protocol.item_numeric_formats
-                        if (protocol := analyzed_iterable_protocol(arg)) is not None
-                        else frozenset()
-                    )
-                    for arg in node.args
+                    protocol.item_numeric_formats if protocol is not None else frozenset()
+                    for protocol in protocols
                 ],
+                starred_sources=starred_sources,
             )
             if src is NotImplemented:
                 self.fail(
@@ -2236,19 +2252,28 @@ class Transpiler(_Unparser):
             called_function = called_function.find("__init__")
         native_iterable_parameters = self.native_iterable_parameters(called_function)
         needs_empty_options = False
+        reordered = None
         if not is_builtin and isinstance(called_function, Function):
             required_count = len(called_function.params) - len(called_function.defaults)
             if len(args) < required_count:
                 keyword_values = {keyword.arg: keyword.value for keyword in keywords}
-                lowered_names = set()
-                for param in called_function.params[len(args) : required_count]:
+                lowered_names = {}
+                for index, param in enumerate(called_function.params[len(args) : required_count], len(args)):
                     if param.arg not in keyword_values:
                         break
-                    args.append(keyword_values[param.arg])
-                    lowered_names.add(param.arg)
-                keywords = [
+                    lowered_names[param.arg] = index
+                remaining = [
                     keyword for keyword in keywords if keyword.arg not in lowered_names
                 ]
+                layout = [*lowered_names, *(keyword.arg for keyword in remaining)]
+                if layout != list(keyword_values) and not all(
+                    isinstance(value, ast.Constant) for value in keyword_values.values()
+                ):
+                    reordered = lowered_names, remaining
+                    keywords = []
+                else:
+                    args.extend(keyword_values[name] for name in lowered_names)
+                    keywords = remaining
 
             lowered_default_args = False
             if called_function.defaults:
@@ -2294,6 +2319,11 @@ class Transpiler(_Unparser):
                 else:
                     self.visit_call_arg(e)
                 first = False
+            if reordered is not None:
+                if not first:
+                    self.write(", ")
+                self.emit_reordered_keywords(node, *reordered, native_iterable_parameters)
+                return
             if keywords or needs_empty_options:
                 if not first:
                     self.write(", ")
@@ -2324,6 +2354,24 @@ class Transpiler(_Unparser):
         # functions must retain the source for repeated iteration/identity.
         return {index for index, param in enumerate(function.params)
                 if abstract_iterable(param.annotation.obj)}
+
+    def emit_reordered_keywords(self, node, required, options, iterable_parameters):
+        # Only shuffle evaluated values. Keeping the expressions outside the
+        # adapter preserves caller awaits, exceptions and receiver binding.
+        names = {kw.arg: f"${i}" for i, kw in enumerate(node.keywords)}
+        slots = [names[name] for name in required]
+        if options:
+            fields = ", ".join(f"[{kw.arg!r}]: {names[kw.arg]}" for kw in options)
+            slots.append("{" + fields + "}")
+        self.write(f"...(({', '.join(names.values())}) => [{', '.join(slots)}])(")
+        for i, kw in enumerate(node.keywords):
+            if i:
+                self.write(", ")
+            if required.get(kw.arg) in iterable_parameters:
+                self.traverse_iterable(kw.value, allow_none=True)
+            else:
+                self.visit_call_arg(kw.value)
+        self.write(")")
 
     def visit_native_starred_args(self, args, iterable_parameters):
         # Syntactic argument indices are not parameter indices after * expansion.

@@ -93,6 +93,7 @@ from pyjs.web.html import (
 
 from . import dataclasses as dataclass_ops
 from . import dom_types, enum_ops, models, nullable, super_proxy, unpacking
+from .console import read_line
 from .expressions import NativeExpressionLowering
 
 
@@ -163,7 +164,11 @@ class NativeInferenceVisitor(IRInferenceVisitor):
                 return ast.copy_location(
                     Constant(BUILTINS.search("NotImplementedType"), value=NotImplemented), node,
                 )
-        return super().visit_Name(node)
+        result = super().visit_Name(node)
+        if getattr(result.obj, "py_func", None) is native_builtins._input:
+            # LLVM can use read_line's optional prompt even through a callback.
+            return ast.copy_location(Name(resolve_imported(read_line, self.module, "read_line")), node)
+        return result
 
     def resolve_comparison_method(self, node, operator, left, right, left_type, right_type):
         if isinstance(operator, (ast.Eq, ast.NotEq)) and any(
@@ -1821,7 +1826,7 @@ class NativeLibraryMappings(NativeProtocolMappings):
     def stdlib_target(self, module, name):
         if module == "dataclasses" and name == "replace":
             return "pyjs.native.dataclasses", name
-        if module in {"datetime", "pathlib", "uuid"}:
+        if module in {"datetime", "pathlib", "uuid", "random"}:
             # Missing names remain unsupported when reached. Falling back to
             # host source can mix incompatible host and native representations.
             return ("pyjs.native." + module, name) if name != "" else None

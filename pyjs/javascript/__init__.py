@@ -1,15 +1,19 @@
 """Typed ECMAScript APIs shared by JavaScript targets."""
 
 import json
-import random
+import math
+import struct
 import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Self, TypedDict, overload
 from urllib.parse import quote, unquote
 
-from pyjs import js
-from pyjs.decorators import configure_js
+from pyjs import int64, js
+from pyjs.decorators import configure_js, integer_index_parameters
+from pyjs.numeric import NumericFormat, _FixedInteger
+
+from .typed_arrays import analyze_constructor, read_element, set_elements, write_element
 
 __all__ = [
     "ArrayBuffer",
@@ -26,6 +30,7 @@ __all__ = [
     "JSON",
     "JSONObject",
     "Math",
+    "Number",
     "Promise",
     "PromiseResolvers",
     "PromiseSettledResult",
@@ -43,6 +48,7 @@ __all__ = [
     "encodeURIComponent",
     "decodeURIComponent",
     "typeof",
+    "uint64",
 ]
 
 
@@ -151,7 +157,8 @@ class PromiseSettledResult[T]:
 @js.native
 class ArrayBuffer:
     """Fixed-length or resizable raw binary data buffer."""
-    def __init__(self, length: int):
+    @integer_index_parameters("length")
+    def __init__(self, length: int, /):
         if length < 0:
             raise ValueError("ArrayBuffer length cannot be negative")
         self.byteLength: int = length
@@ -163,7 +170,8 @@ class ArrayBuffer:
     def isView(value: object) -> bool:
         return isinstance(value, (DataView, TypedArray))
 
-    def slice(self, begin: int = 0, end: int | None = None) -> ArrayBuffer:
+    @integer_index_parameters("begin", "end")
+    def slice(self, begin: int = 0, end: int | None = None, /) -> ArrayBuffer:
         start, stop, _step = slice(begin, end).indices(self.byteLength)
         result = ArrayBuffer(max(0, stop - start))
         result._bytes[:] = self._bytes[start:stop]
@@ -173,7 +181,8 @@ class ArrayBuffer:
 @js.native
 class SharedArrayBuffer:
     """Raw binary data buffer shared between JavaScript agents."""
-    def __init__(self, length: int):
+    @integer_index_parameters("length")
+    def __init__(self, length: int, /):
         if length < 0:
             raise ValueError("SharedArrayBuffer length cannot be negative")
         self.byteLength: int = length
@@ -181,9 +190,11 @@ class SharedArrayBuffer:
         self.maxByteLength: int = length
         allocate_buffer(self, length)
 
-    def grow(self, newLength: int) -> None: ...
+    @integer_index_parameters("newLength")
+    def grow(self, newLength: int, /) -> None: ...
 
-    def slice(self, begin: int = 0, end: int | None = None) -> SharedArrayBuffer:
+    @integer_index_parameters("begin", "end")
+    def slice(self, begin: int = 0, end: int | None = None, /) -> SharedArrayBuffer:
         start, stop, _step = slice(begin, end).indices(self.byteLength)
         result = SharedArrayBuffer(max(0, stop - start))
         result._bytes[:] = self._bytes[start:stop]
@@ -193,11 +204,13 @@ class SharedArrayBuffer:
 @js.native
 class DataView:
     """Low-level view over an array buffer."""
+    @integer_index_parameters("byteOffset", "byteLength")
     def __init__(
         self,
         buffer: ArrayBuffer | SharedArrayBuffer,
         byteOffset: int = 0,
         byteLength: int | None = None,
+        /,
     ):
         if byteOffset < 0 or byteOffset > buffer.byteLength or (
             byteLength is not None
@@ -210,25 +223,31 @@ class DataView:
         )
         self.byteOffset: int = byteOffset
 
-    def getFloat32(self, byteOffset: int, littleEndian: bool = False) -> float:
+    @integer_index_parameters("byteOffset")
+    def getFloat32(self, byteOffset: int, littleEndian: bool = False, /) -> float:
         return float(read_data_view(self, "f", byteOffset, littleEndian))
 
-    def getInt32(self, byteOffset: int, littleEndian: bool = False) -> int:
+    @integer_index_parameters("byteOffset")
+    def getInt32(self, byteOffset: int, littleEndian: bool = False, /) -> int:
         return int(read_data_view(self, "i", byteOffset, littleEndian))
 
+    @integer_index_parameters("byteOffset")
     def setFloat32(
         self,
         byteOffset: int,
         value: float,
         littleEndian: bool = False,
+        /,
     ) -> None:
         write_data_view(self, "f", byteOffset, value, littleEndian)
 
+    @integer_index_parameters("byteOffset")
     def setInt32(
         self,
         byteOffset: int,
         value: int,
         littleEndian: bool = False,
+        /,
     ) -> None:
         write_data_view(self, "i", byteOffset, value, littleEndian)
 
@@ -240,8 +259,6 @@ def read_data_view(
     byte_offset: int,
     little_endian: bool,
 ) -> int | float:
-    import struct
-
     if byte_offset < 0 or byte_offset + 4 > view.byteLength:
         raise ValueError("DataView read is outside its range")
     byte_order = "<" if little_endian else ">"
@@ -260,9 +277,6 @@ def write_data_view(
     value: int | float,
     little_endian: bool,
 ) -> None:
-    import math
-    import struct
-
     if byte_offset < 0 or byte_offset + 4 > view.byteLength:
         raise ValueError("DataView write is outside its range")
     if format_code == "i":
@@ -285,20 +299,34 @@ def write_data_view(
     )
 
 
+class uint64(_FixedInteger):
+    """Unsigned JavaScript BigInt storage for BigUint64Array."""
+
+    __slots__ = ()
+    __pyjs_numeric_format__ = NumericFormat("integer", 64, False, "javascript")
+
+
 @js.native
 class TypedArray:
-    """Base interface shared by JavaScript typed arrays."""
+    """Shared buffer and view API. Use a concrete array type for element reads.
+
+    JavaScript uses different arithmetic for Number and BigInt elements.
+    A concrete type preserves this distinction through indexing and iteration.
+    """
 
     _format = "f"
     _kind = "float"
     _size = 4
     BYTES_PER_ELEMENT = 4
 
+    @integer_index_parameters("byteOffset", "length")
+    @js.native
     def __init__(
         self,
         values: object = 0,
         byteOffset: int = 0,
         length: int | None = None,
+        /,
     ):
         self.buffer: ArrayBuffer | SharedArrayBuffer = ArrayBuffer(0)
         self.byteLength: int = 0
@@ -306,11 +334,12 @@ class TypedArray:
         self.length: int = 0
         fill_typed_array(self, values, byteOffset, length)
 
-    @js.inline("{self}[{index}]")
-    def __getitem__(self, index: int) -> int | float:
-        return read_typed_array_item(self, index)
+    @__init__.analyze
+    def __init__(call):
+        return analyze_constructor(call)
 
-    @js.inline("{self}[{index}] = {value}")
+    @integer_index_parameters("index")
+    @js.inline(call=write_element)
     def __setitem__(self, index: int, value: int | float) -> None:
         write_typed_array_item(self, index, value)
 
@@ -318,25 +347,24 @@ class TypedArray:
     def __len__(self) -> int:
         return self.length
 
-    @js.inline("{self}[Symbol.iterator]()")
-    def __iter__(self) -> Iterator[int | float]:
-        for index in range(self.length):
-            yield read_typed_array_item(self, index)
-
-    def set(self, values: object, offset: int = 0) -> None:
+    @integer_index_parameters("offset")
+    @js.inline(call=set_elements)
+    def set(self, values: object, offset: int = 0, /) -> None:
         items = typed_array_values(values)
         if offset < 0 or offset + len(items) > self.length:
             raise ValueError("typed array set range is outside the destination")
         for index, value in enumerate(items, offset):
             write_typed_array_item(self, index, value)
 
-    def slice(self, start: int = 0, end: int | None = None) -> Self:
+    @integer_index_parameters("start", "end")
+    def slice(self, start: int = 0, end: int | None = None, /) -> Self:
         first, stop, _step = slice(start, end).indices(self.length)
         return type(self)([
             read_typed_array_item(self, index) for index in range(first, stop)
         ])
 
-    def subarray(self, begin: int = 0, end: int | None = None) -> Self:
+    @integer_index_parameters("begin", "end")
+    def subarray(self, begin: int = 0, end: int | None = None, /) -> Self:
         first, stop, _step = slice(begin, end).indices(self.length)
         return type(self)(
             self.buffer,
@@ -352,6 +380,16 @@ class BigInt64Array(TypedArray):
     _size = 8
     BYTES_PER_ELEMENT = 8
 
+    @integer_index_parameters("index")
+    @js.inline(call=read_element)
+    def __getitem__(self, index: int) -> int64:
+        return int64(read_typed_array_item(self, index))
+
+    @js.inline("{self}[Symbol.iterator]()")
+    def __iter__(self) -> Iterator[int64]:
+        for index in range(self.length):
+            yield self[index]
+
 
 @js.native
 class BigUint64Array(TypedArray):
@@ -360,9 +398,32 @@ class BigUint64Array(TypedArray):
     _size = 8
     BYTES_PER_ELEMENT = 8
 
+    @integer_index_parameters("index")
+    @js.inline(call=read_element)
+    def __getitem__(self, index: int) -> uint64:
+        return uint64(read_typed_array_item(self, index))
+
+    @js.inline("{self}[Symbol.iterator]()")
+    def __iter__(self) -> Iterator[uint64]:
+        for index in range(self.length):
+            yield self[index]
+
 
 @js.native
-class Float16Array(TypedArray):
+class _NumberArray[T](TypedArray):
+    @integer_index_parameters("index")
+    @js.inline(call=read_element)
+    def __getitem__(self, index: int) -> T:
+        return read_typed_array_item(self, index)
+
+    @js.inline("{self}[Symbol.iterator]()")
+    def __iter__(self) -> Iterator[T]:
+        for index in range(self.length):
+            yield self[index]
+
+
+@js.native
+class Float16Array(_NumberArray[float]):
     _format = "e"
     _kind = "float"
     _size = 2
@@ -370,7 +431,7 @@ class Float16Array(TypedArray):
 
 
 @js.native
-class Float32Array(TypedArray):
+class Float32Array(_NumberArray[float]):
     _format = "f"
     _kind = "float"
     _size = 4
@@ -378,7 +439,7 @@ class Float32Array(TypedArray):
 
 
 @js.native
-class Float64Array(TypedArray):
+class Float64Array(_NumberArray[float]):
     _format = "d"
     _kind = "float"
     _size = 8
@@ -386,7 +447,7 @@ class Float64Array(TypedArray):
 
 
 @js.native
-class Int8Array(TypedArray):
+class Int8Array(_NumberArray[int]):
     _format = "b"
     _kind = "signed"
     _size = 1
@@ -394,7 +455,7 @@ class Int8Array(TypedArray):
 
 
 @js.native
-class Int16Array(TypedArray):
+class Int16Array(_NumberArray[int]):
     _format = "h"
     _kind = "signed"
     _size = 2
@@ -402,7 +463,7 @@ class Int16Array(TypedArray):
 
 
 @js.native
-class Int32Array(TypedArray):
+class Int32Array(_NumberArray[int]):
     _format = "i"
     _kind = "signed"
     _size = 4
@@ -410,7 +471,7 @@ class Int32Array(TypedArray):
 
 
 @js.native
-class Uint8Array(TypedArray):
+class Uint8Array(_NumberArray[int]):
     _format = "B"
     _kind = "unsigned"
     _size = 1
@@ -418,7 +479,7 @@ class Uint8Array(TypedArray):
 
 
 @js.native
-class Uint8ClampedArray(TypedArray):
+class Uint8ClampedArray(_NumberArray[int]):
     _format = "B"
     _kind = "clamped"
     _size = 1
@@ -426,7 +487,7 @@ class Uint8ClampedArray(TypedArray):
 
 
 @js.native
-class Uint16Array(TypedArray):
+class Uint16Array(_NumberArray[int]):
     _format = "H"
     _kind = "unsigned"
     _size = 2
@@ -434,7 +495,7 @@ class Uint16Array(TypedArray):
 
 
 @js.native
-class Uint32Array(TypedArray):
+class Uint32Array(_NumberArray[int]):
     _format = "I"
     _kind = "unsigned"
     _size = 4
@@ -493,8 +554,6 @@ def fill_typed_array(
     byte_offset: int,
     length: int | None,
 ) -> None:
-    import struct
-
     if isinstance(values, int):
         if values < 0:
             raise ValueError("typed array length cannot be negative")
@@ -536,9 +595,6 @@ def fill_typed_array(
 
 @js.native
 def coerce_typed_array_item(array: object, value: object) -> object:
-    import math
-    import struct
-
     kind = array._kind
     if kind == "float":
         number = float(value)
@@ -575,8 +631,6 @@ def typed_array_values(values: object) -> list[object]:
 
 @js.native
 def read_typed_array_item(array: object, index: int) -> object:
-    import struct
-
     if index < 0 or index >= array.length:
         raise IndexError("typed array index out of range")
     offset = array.byteOffset + index * array._size
@@ -585,8 +639,6 @@ def read_typed_array_item(array: object, index: int) -> object:
 
 @js.native
 def write_typed_array_item(array: object, index: int, value: object) -> None:
-    import struct
-
     if index < 0 or index >= array.length:
         raise IndexError("typed array index out of range")
     offset = array.byteOffset + index * array._size
@@ -654,10 +706,39 @@ class Date:
 
 
 @js.native
+class Number:
+    """ECMAScript Number predicates do not coerce non-number inputs."""
+
+    MAX_SAFE_INTEGER = 2**53 - 1
+    MIN_SAFE_INTEGER = -MAX_SAFE_INTEGER
+
+    @staticmethod
+    def isFinite(value: object, /) -> bool:
+        if isinstance(value, int):
+            return not isinstance(value, (bool, int64, uint64))
+        return isinstance(value, float) and math.isfinite(value)
+
+    @staticmethod
+    def isInteger(value: object, /) -> bool:
+        return Number.isFinite(value) and int(value) == value
+
+    @staticmethod
+    def isSafeInteger(value: object, /) -> bool:
+        return Number.isInteger(value) and abs(value) <= Number.MAX_SAFE_INTEGER
+
+    @staticmethod
+    def isNaN(value: object, /) -> bool:
+        return isinstance(value, float) and math.isnan(value)
+
+
+@js.native
 class Math:
     """JavaScript mathematical APIs not supplied by Python modules."""
     @staticmethod
     def random() -> float:
+        # The JS random module itself imports the typed-array bindings.
+        import random
+
         return random.random()
 
 

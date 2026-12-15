@@ -190,11 +190,25 @@ def test_typing_mapping_and_any_lower_to_python_runtime_types():
             print(size(record.values), record.payload)
         """,
         """
+        import { print_value as $print_value, write_print as $write_print, repr_value as $repr_value } from './pyjs.python.js';
+
         export class Record {
 
             constructor(values, payload) {
                 this.values = values;
                 this.payload = payload;
+            }
+
+            static #reprActive = new globalThis.WeakSet();
+            __repr__() {
+                const $active = Record.#reprActive;
+                if ($active.has(this)) return '...';
+                $active.add(this);
+                try {
+                    return 'Record(values=' + $repr_value(this.values) + ', payload=' + $repr_value(this.payload) + ')';
+                } finally {
+                    $active.delete(this);
+                }
             }
         }
 
@@ -204,7 +218,7 @@ def test_typing_mapping_and_any_lower_to_python_runtime_types():
 
         export function main() {
             var record = new Record(new Map([['count', 1]]), 'ready');
-            console.log(size(record.values), record.payload);
+            $write_print([[size(record.values), null], [record.payload, $print_value]], {});
         }
         """,
     )
@@ -487,7 +501,7 @@ def test_pydantic_v2_client_runtime_is_emitted_as_its_own_module():
         """,
         {
             "pyjs.lib.pydantic.patterns": """
-                import { get_list_item as $get_list_item, set_list_item as $set_list_item } from './pyjs.python.js';
+                import { get_list_item as $get_list_item, set_list_item as $set_list_item, character_code as $character_code } from './pyjs.python.js';
 
                 export function matches_pattern(value, program) {
                     var count = $get_list_item($get_list_item(program, 0), 2);
@@ -519,7 +533,7 @@ def test_pydantic_v2_client_runtime_is_emitted_as_its_own_module():
                         return true;
                     }
                     for (var character of value) {
-                        var point = ((characters)=>{if(characters.length!==1)throw new TypeError(`ord() expected a character, but string of length ${characters.length} found`);return characters[0].codePointAt(0);})(Array.from(character));
+                        var point = $character_code(character);
                         var reachable = false;
                         const $range_start8 = +(0);
                         const $range_stop9 = +(count + 1);
@@ -604,6 +618,14 @@ def test_pydantic_v2_client_runtime_is_emitted_as_its_own_module():
                 }
 
                 export class IndexError extends LookupError {
+                }
+
+                export function character_code(value) {
+                    const length = Array.from(value).length;
+                    if (length !== 1) {
+                        throw new TypeError(`ord() expected a character, but string of length ${length} found`);
+                    }
+                    return value.codePointAt(0);
                 }
             """,
             "pyjs.lib.pydantic.v2": """

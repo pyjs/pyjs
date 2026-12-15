@@ -117,6 +117,8 @@ LIBRARIES = (
 )
 
 STDLIB_IMPORTS = {
+    ("random", None): ("pyjs.stdlib.random", None),
+    ("random", "randint"): ("pyjs.stdlib.random", "randint"),
     ("datetime", "date"): ("pyjs.javascript", "Date"),
     ("dataclasses", "asdict"): ("pyjs.stdlib.dataclasses", "asdict"),
     ("dataclasses", "replace"): ("pyjs.stdlib.dataclasses", "replace"),

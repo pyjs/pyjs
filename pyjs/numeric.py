@@ -143,6 +143,7 @@ Backend representation
 | 16-bit integer | Normalized number | 16-bit |
 | 32-bit integer | Normalized number | ``int`` |
 | ``int64`` | ``BigInt`` | ``long`` |
+| ``pyjs.javascript.uint64`` | Unsigned ``BigInt`` | Unsupported |
 | ``float32`` | ``Math.fround`` | ``float`` |
 | ``float64`` | ``Number`` | ``double`` |
 | ``StaticArray`` | ``Array`` | Typed wrapper |
@@ -272,7 +273,7 @@ class NumericFormat:
             raise TypeError("integer numeric formats require signedness")
         if self.kind == "float" and self.signed is not None:
             raise TypeError("floating-point numeric formats do not use signedness")
-        if self.kind == "integer" and self.bits == 64 and not self.signed:
+        if self.kind == "integer" and self.bits == 64 and not self.signed and self.domain != "javascript":
             raise TypeError("unsigned 64-bit numeric formats are not supported")
         allowed = {8, 16, 32, 64} if self.kind == "integer" else {32, 64}
         if type(self.bits) is not int or self.bits not in allowed:

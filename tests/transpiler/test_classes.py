@@ -972,7 +972,7 @@ def test_javascript_dictionary_construction_emits_only_supplied_properties():
         export function main() {
             var first = {nativeLabel: 'saved', not: true};
             var empty = {nativeLabel: 'default'};
-            console.log(first.nativeLabel, empty.nativeLabel);
+            console.log([first.nativeLabel, empty.nativeLabel].join(' '));
         }
         """,
     )
@@ -1066,7 +1066,7 @@ def test_custom_element_inline_methods_normalize_represented_results():
             var counter = new Counter()._create();
             var first = ((((((100 << 24) >> 24) * 2))<<24)>>24);
             var second = Math.fround(((Math.fround(1.0) / 3)));
-            var third = BigInt.asIntN(64,BigInt(((BigInt.asIntN(64,BigInt('9223372036854775807')) + 1n))));
+            var third = BigInt.asIntN(64,BigInt(((9223372036854775807n + 1n))));
             return first;
         }
         """,
@@ -1321,7 +1321,7 @@ def test_native_typed_array_iteration():
         """,
         """
         def main(values: Uint8Array) -> None:
-            for value: int | float in values:
+            for value: int in values:
                 print(value)
         """,
         """
@@ -1554,6 +1554,8 @@ def test_direct_inherited_field_read_retains_a_compatible_subclass_default():
             print(Child().value)
         """,
         """
+        import { print_value as $print_value } from './pyjs.python.js';
+
         export class Base {
         }
 
@@ -1562,7 +1564,7 @@ def test_direct_inherited_field_read_retains_a_compatible_subclass_default():
         }
 
         export function main() {
-            console.log((($instance) => $instance.value === undefined ? $instance.constructor.value : $instance.value)(new Child()));
+            console.log($print_value((($instance) => $instance.value === undefined ? $instance.constructor.value : $instance.value)(new Child())));
         }
         """,
     )
@@ -2571,6 +2573,8 @@ def test_union_typed_receivers_call_compatible_methods():
             count: str | int = render(CountValue())
         """,
         """
+        import { print_value as $print_value } from './pyjs.python.js';
+
         export class TextValue {
 
             render(prefix) {
@@ -2581,7 +2585,7 @@ def test_union_typed_receivers_call_compatible_methods():
         export class CountValue {
 
             render(prefix) {
-                console.log(prefix);
+                console.log($print_value(prefix));
                 return 3;
             }
         }

@@ -273,16 +273,86 @@ def test_inline_reference_names_cannot_shadow_the_result_format():
     )
 
 
-def test_inline_reference_names_cannot_shadow_argument_representations():
+@pytest.mark.parametrize("name", ["_arg_representations", "_starred_sources"])
+def test_inline_reference_names_cannot_shadow_argument_metadata(name):
     def render(value: str): ...
 
     render.__qualname__ = "render"
     with pytest.raises(TypeError) as caught:
-        js.inline("null", _arg_representations=tag)(render)
+        js.inline("null", **{name: tag})(render)
 
     assert str(caught.value) == (
         "@js.inline reference names for 'render' conflict with call arguments: "
-        "_arg_representations."
+        f"{name}."
+    )
+
+
+def test_inline_typed_array_argument_needs_no_prior_iteration():
+    assert_transpile(
+        """
+        from pyjs import js
+        from pyjs.javascript import Uint8Array
+
+        @js.inline("{values}.length")
+        def size(values: Uint8Array) -> int: ...
+
+        def main() -> int:
+            return size(Uint8Array(3))
+        """,
+        """
+        export function main() {
+            return new Uint8Array(3).length;
+        }
+        """,
+    )
+
+
+def test_inline_generator_gets_starred_source_positions():
+    assert_transpile(
+        """
+        from pyjs import js
+
+        def positions(_starred_sources, **kwargs):
+            assert _starred_sources == {0: "[...words]", 2: "[...words]"}
+            return "true"
+
+        @js.inline(positions)
+        def check(*args: str) -> bool: ...
+
+        def main(words: list[str]) -> bool:
+            return check(*words, "between", *words)
+        """,
+        """
+        export function main(words) {
+            return true;
+        }
+        """,
+    )
+
+
+def test_inline_generator_gets_native_iterator_item_metadata():
+    assert_transpile(
+        """
+        from pyjs import js
+        from pyjs.javascript import BigUint64Array
+
+        def width(_arg_item_representations, _arg_item_formats, **kwargs):
+            item = _arg_item_representations[0].numeric
+            assert _arg_item_formats[0] == {item}
+            assert not item.signed
+            return str(item.bits)
+
+        @js.inline(width)
+        def item_bits(values: object) -> int: ...
+
+        def main() -> int:
+            return item_bits(BigUint64Array(2))
+        """,
+        """
+        export function main() {
+            return 64;
+        }
+        """,
     )
 
 
@@ -333,12 +403,12 @@ def test_inline_generators_receive_nested_argument_representations():
         export function main() {
             var values = [((1 << 24) >> 24)];
             var fixed = [BigInt.asIntN(64, BigInt(1))];
-            var either = [BigInt.asIntN(64,BigInt('1'))];
-            var mixed = [BigInt.asIntN(64,BigInt('1'))];
-            var homogeneous = [BigInt.asIntN(64,BigInt('1')), BigInt.asIntN(64,BigInt('2'))];
-            var heterogeneous = [((1 << 24) >> 24), BigInt.asIntN(64,BigInt('2'))];
-            var possible_items = [BigInt.asIntN(64,BigInt('1'))];
-            var possible_value = BigInt.asIntN(64,BigInt('1'));
+            var either = [1n];
+            var mixed = [1n];
+            var homogeneous = [1n, 2n];
+            var heterogeneous = [((1 << 24) >> 24), 2n];
+            var possible_items = [1n];
+            var possible_value = 1n;
             return 8 + 64 + 64 + 0 + 64 + 0 + true + true;
         }
         """,
@@ -400,9 +470,9 @@ def test_tuple_producers_preserve_tuple_representation_identity():
         }
 
         export function main() {
-            var mixed = [((1 << 24) >> 24), BigInt.asIntN(64,BigInt('2'))];
-            var mapping = new Map([[((1 << 24) >> 24), BigInt.asIntN(64,BigInt('2'))]]);
-            var converted = Array.from([BigInt.asIntN(64,BigInt('1')), BigInt.asIntN(64,BigInt('2'))]);
+            var mixed = [((1 << 24) >> 24), 2n];
+            var mapping = new Map([[((1 << 24) >> 24), 2n]]);
+            var converted = Array.from([1n, 2n]);
             console.log(100);
             console.log(100);
             console.log(100);
@@ -412,7 +482,7 @@ def test_tuple_producers_preserve_tuple_representation_identity():
             console.log(108);
             console.log(100);
             console.log(varargs(((1 << 24) >> 24), ((2 << 24) >> 24)));
-            console.log(dynamic_slice([BigInt.asIntN(64,BigInt('1')), BigInt.asIntN(64,BigInt('2'))], 1));
+            console.log(dynamic_slice([1n, 2n], 1));
         }
         """,
     )
@@ -1175,6 +1245,7 @@ def test_inline_function_uses_inline_call_and_runtime_value_implementations():
             return value.[int]__mul__!(value)
         """,
         """
+        import { print_value as $print_value } from './pyjs.python.js';
         const $square = square;
 
         export function apply(callback, value) {
@@ -1183,7 +1254,7 @@ def test_inline_function_uses_inline_call_and_runtime_value_implementations():
 
         export function main() {
             console.log((3 * 3));
-            console.log(apply($square, 4));
+            console.log($print_value(apply($square, 4)));
         }
 
         export function square(value) {
@@ -1420,6 +1491,7 @@ def test_inline_method_as_value_binds_its_receiver_to_runtime_implementation():
             return value.[int]__mul__!(2)
         """,
         """
+        import { print_value as $print_value } from './pyjs.python.js';
         const $double = double;
 
         export class Doubler {
@@ -1432,7 +1504,7 @@ def test_inline_method_as_value_binds_its_receiver_to_runtime_implementation():
         export function main() {
             var doubler = new Doubler();
             console.log((3 * 2));
-            console.log(apply($double.bind(null, doubler), 4));
+            console.log($print_value(apply($double.bind(null, doubler), 4)));
         }
 
         export function double(instance, value) {
@@ -1496,6 +1568,7 @@ def test_inline_function_can_supply_raw_source_when_used_as_a_value():
         def square(value: int) -> int:
         """,
         """
+        import { print_value as $print_value } from './pyjs.python.js';
         const $square = square;
 
         export function apply(callback, value) {
@@ -1503,7 +1576,7 @@ def test_inline_function_can_supply_raw_source_when_used_as_a_value():
         }
 
         export function main() {
-            console.log(apply($square, 4));
+            console.log($print_value(apply($square, 4)));
         }
 
         export function square(value) {

@@ -5,6 +5,7 @@ from .objects import (
     Class,
     Function,
     GenericClass,
+    Instance,
     LiteralClass,
     RecursiveTypeAlias,
     TypedDictClass,
@@ -33,6 +34,26 @@ def awaitable_base(value_type):
             return value_type
         value_type = value_type.super
     return None
+
+
+def receiver_declarations(func, value):
+    if not isinstance(value, Instance):
+        return
+    declared = value.storage_declaration
+    if isinstance(declared, Instance):
+        declared = declared.cls
+    # A mutable field's refinement can outlive a mutation. Keep the stored
+    # receiver's member available, not only the selected subtype override.
+    for member in get_type_members(declared):
+        if (not isinstance(member, Class) or member is value.cls
+                or member.container.scope.is_builtins
+                or not is_subclass(func.cls, member)):
+            continue
+        inherited = member.find_attrs(func.name)
+        if func.is_property_setter and isinstance(inherited, Function):
+            inherited = inherited.property_setter
+        if isinstance(inherited, Function) and inherited is not func:
+            yield inherited
 
 
 def inherited_sequence_slot(value_type, name):

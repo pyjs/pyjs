@@ -787,6 +787,7 @@ def test_javascript_reserved_words_are_escaped_only_for_bindings():
             default(value) {
                 return value;
             }
+            static get $pyjsName() { return 'static'; }
         }
 
         export function main() {
@@ -2050,6 +2051,8 @@ def test_annotated_returns_infer_empty_container_types():
             print(empty_values().[list__str]__len__!(), empty_mapping().[dict__str_int]__len__!(), empty_coordinates().[tuple__int__variadic]__len__!(), empty_set().[set__int]__len__!(), optional_values(True))
         """,
         """
+        import { print_value as $print_value, write_print as $write_print } from './pyjs.python.js';
+
         export function empty_values() {
             return [];
         }
@@ -2074,7 +2077,7 @@ def test_annotated_returns_infer_empty_container_types():
         }
 
         export function main() {
-            console.log(empty_values().length, empty_mapping().size, empty_coordinates().length, empty_set().size, ((value)=>value===null?'None':value)(optional_values(true)));
+            $write_print([[empty_values().length, null], [empty_mapping().size, null], [empty_coordinates().length, null], [empty_set().size, null], [optional_values(true), $print_value]], {});
         }
         """,
     )
@@ -3010,7 +3013,7 @@ def test_inline_calls_bind_method_receivers_in_positional_and_keyword_arguments(
             var formatter = new Formatter();
             var positional = formatter.label.bind(formatter);
             var keyword = formatter.label.bind(formatter);
-            console.log(positional(1), keyword(2));
+            console.log([positional(1), keyword(2)].join(' '));
         }
         """,
     )

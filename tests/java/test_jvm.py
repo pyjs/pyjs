@@ -50,9 +50,26 @@ from tests.backend_semantics import (
 )
 
 
-def test_print_has_an_explicit_unsupported_output_diagnostic():
-    with pytest.raises(JVMUnsupported, match=r"JVM print\(\) output is not implemented at line 2"):
-        transpile_jvm("def main() -> int:\n    print('message')\n    return 0")
+def test_print_writes_utf8_to_stdout(tmp_path):
+    transpile_jvm("def main() -> None:\n    print('héllo', 42, sep=':', end='!')").write(tmp_path)
+    result = subprocess.run([java(), "-Xverify:all", "-cp", tmp_path, "PyjsProgram"],
+                            check=True, capture_output=True)
+    assert result.stdout == "héllo:42!".encode()
+
+
+def test_class_constant_read_rejects_dynamic_metaclass_lookup():
+    with pytest.raises(JVMUnsupported, match="ordinary metaclass lookup"):
+        transpile_jvm("""
+            class Meta(type):
+                def __getattribute__(cls, name):
+                    if name == "par":
+                        return 99
+                    return super().__getattribute__(name)
+            class Round(metaclass=Meta):
+                par = 7
+            def main() -> int:
+                return Round.par
+        """)
 
 
 def test_boolean_arithmetic_has_an_explicit_jvm_boundary():

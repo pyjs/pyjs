@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pyjs.analysis.analyzer import analyzed_value_type
+from pyjs.analysis.entry import prepare_entry
 from pyjs.analysis.ir import (
     Block,
     BlockArgument,
@@ -75,7 +76,7 @@ from pyjs.lib.pydantic.patterns import decode_pattern
 from pyjs.numeric import NumericFormat, numeric_format
 from pyjs.python import native as native_builtins
 
-from . import callables, comprehensions, list_equality, list_slices, sets
+from . import callables, comprehensions, console, list_equality, list_slices, sets
 from .analysis import JVM_ENVIRONMENT
 from .boxed import SCALAR_BOXES, box, emit_equality, emit_key_guard, unbox_scalar
 from .classfile import (
@@ -373,7 +374,7 @@ class JVMEmitter:
             and (
                 function.cls in self.classes
                 or isinstance(function.container, Module)
-                and function.container.name != "pyjs.python.native"
+                and (function.container.name != "pyjs.python.native" or function.is_runtime_implementation)
             )
             and not any(isinstance(block, External) for block in function.ir.blocks)
         ]
@@ -1799,6 +1800,23 @@ class JVMEmitter:
                     field.numeric_format,
                 )
                 return field.semantic_type
+            if isinstance(node.value, ast.Name):
+                owner = analyzed_value_object(node.value)
+                member = node.obj
+                if (isinstance(owner, Class) and owner not in self.native_classes
+                        and isinstance(member, Instance) and isinstance(member.container, Class)
+                        and not member.container.container.scope.is_builtins
+                        and isinstance(member.static_value, ast.Constant)):
+                    # Only a direct class name can be omitted without dropping receiver effects.
+                    if (type(owner.py_obj).__getattribute__ is not type.__getattribute__
+                            or inspect.getattr_static(owner.py_obj, node.attr, None) is not member.py_obj):
+                        raise JVMUnsupported("JVM class constants require ordinary metaclass lookup", node)
+                    literal = member.static_value
+                    if (type(literal.value) not in (bool, int, float, str)
+                            or not is_builtin_class(analyzed_value_type(node), type(literal.value).__name__)
+                            or analyzed_numeric_format(node) is not None):
+                        raise JVMUnsupported("JVM class constants require an ordinary scalar of the declared type", node)
+                    return self.expression(literal)
         raise JVMUnsupported(
             f"unsupported JVM expression {type(node).__name__}",
             node,
@@ -1851,7 +1869,12 @@ class JVMEmitter:
                 self.code.emit(0x03)
             return "Z"
         if isinstance(target, Function) and target.py_func is native_builtins._print:
-            raise JVMUnsupported("JVM print() output is not implemented", node)
+            return console.output(self, node)
+        if isinstance(target, Function) and target.py_func is native_builtins._repr and len(node.args) == 1:
+            if self.expression_type(node.args[0]) == "Ljava/lang/String;":
+                self.expression(node.args[0])
+                self.string_repr()
+                return "Ljava/lang/String;"
         if isinstance(target, Function) and target.py_func is run_sync:
             if len(node.args) != 1 or node.keywords:
                 raise JVMUnsupported(
@@ -2983,6 +3006,9 @@ class JVMEmitter:
                 else:
                     self.scalar_string(receiver_type, node)
                 return "Ljava/lang/String;"
+            if receiver_type == "Ljava/lang/String;" and target.name == "__repr__" and not node.args:
+                self.string_repr()
+                return receiver_type
             raise JVMUnsupported(f"unsupported JVM scalar operation {target.name}", node)
         if isinstance(target, Function):
             if target in self.native_functions:
@@ -5230,8 +5256,8 @@ class JVMEmitter:
         storage_type = (
             _numeric_descriptor(entry_point.return_numeric_format) or return_type
         )
-        if self.application_parameters(entry_point) or return_type not in {"J", "Ljava/lang/String;"}:
-            raise JVMUnsupported("the JVM executable entry point must return int or str")
+        if self.application_parameters(entry_point) or return_type not in {"V", "J", "Ljava/lang/String;"} or entry_point.is_async:
+            raise JVMUnsupported(f"JVM entry {entry_point.name!r} must be synchronous, take no arguments and return None, int or str")
         code = Bytecode()
         if return_type == "Ljava/lang/String;":
             output = self.class_file.field_reference(
@@ -5255,7 +5281,7 @@ class JVMEmitter:
                 "(I)V",
             )
             code.emit(0xB8, exit_reference.to_bytes(2, "big"))
-        else:
+        elif return_type == "Ljava/lang/String;":
             # Executable string results are UTF-8 bytes, independent of the
             # console's PrintStream charset (which can be lossy on Windows).
             charset = self.class_file.constants.string("UTF-8")
@@ -6873,15 +6899,18 @@ def transpile_jvm(
     filename: str = "_pyjs_java_.py",
     module_name: str | None = None,
     class_name: str = "PyjsProgram",
+    entry_point: str = "main",
     root_names: tuple[str, ...] = (),
     tests: tuple[JVMTest, ...] = (),
     test_sdk: int | None = None,
     test_manifest: str | None = None,
 ) -> JVMCompilation:
     """Analyze source and emit a directly executable JVM class set."""
+    source, entry_point = prepare_entry(source, filename, entry_point)
     with analyze_source(
         source,
         filename=filename,
+        entry_point=entry_point,
         module_name=module_name,
         wrap=False,
         root_selector=(

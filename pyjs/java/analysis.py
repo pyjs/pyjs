@@ -45,6 +45,7 @@ from .exceptions import (
     managed_exception,
     nullable_exception,
 )
+from .float_text import render_float
 from .models import LIBRARY as MODEL_LIBRARY
 from .models import BaseModel, is_model, unsupported_json_codec
 
@@ -57,6 +58,17 @@ class JVMInferenceVisitor(IRInferenceVisitor):
     lower_exception_objects = True
     supports_exception_causes = True
     supports_exception_args = True
+
+    def visit_Name(self, node):
+        result = super().visit_Name(node)
+        if getattr(result.obj, "py_func", None) is native_builtins._input:
+            # A JVM callback has a fixed descriptor; direct calls can omit the prompt.
+            if result.runtime_dependency is not None:
+                return ast.copy_location(Name(result.runtime_dependency), node)
+            # stdio needs JVMArray, defined after pyjs.java imports this analyzer.
+            from .stdio import read_line
+            return ast.copy_location(Name(resolve_imported(read_line, self.module, "read_line")), node)
+        return result
 
     def visit_ListComp(self, node):
         from .comprehensions import lower
@@ -144,6 +156,15 @@ class JVMInferenceVisitor(IRInferenceVisitor):
             return result
         target = getattr(result.func, "obj", None)
         from .math import isfinite, sqrt
+
+        if getattr(target, "py_func", None) is native_builtins._print:
+            for arg in result.args:
+                kind = analyzed_value_type(arg)
+                result.runtime_protocols = (*result.runtime_protocols, (kind, ("__str__",)))
+                if is_builtin_class(kind, "float"):
+                    helper = resolve_imported(render_float, self.module)
+                    result.generated_methods = (*result.generated_methods, helper)
+                    result.jvm_print_float = helper
 
         if getattr(target, "py_func", None) in {isfinite, sqrt} and result.args:
             # Python math accepts integers; native Java calls intentionally do
@@ -293,7 +314,8 @@ def include_definition(name, value, module) -> bool:
         or is_declaration(value, "jvm")
         or (
             getattr(value, "__module__", None) == module.name
-            and (inspect.isfunction(value) or inspect.isclass(value))
+            # A metaclass executes on the build host, not as a JVM class.
+            and (inspect.isfunction(value) or (inspect.isclass(value) and not issubclass(value, type)))
         )
     )
 
@@ -465,6 +487,8 @@ JVM_ENVIRONMENT = create_analysis_environment(
     library_mappings=JVMImports(
         libraries=(MODEL_LIBRARY,),
         stdlib_imports={
+            ("random", None): ("pyjs.java.random", None),
+            ("random", "randint"): ("pyjs.java.random", "randint"),
             ("math", None): ("pyjs.java.math", None),
             ("math", "isfinite"): ("pyjs.java.math", "isfinite"),
             ("math", "sqrt"): ("pyjs.java.math", "sqrt"),

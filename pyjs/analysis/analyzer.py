@@ -12,6 +12,7 @@ from graphlib import CycleError, TopologicalSorter
 
 from pyjs import python as python_builtins
 from pyjs.decorators import is_empty_inline
+from pyjs.javascript.console import node_console, read_utf8_line
 from pyjs.numeric import (
     ArrayFormat,
     NumericFormat,
@@ -79,6 +80,7 @@ from .type_relations import (
     literal_member_for_value,
     merge_conditional_types,
     merge_return_types,
+    receiver_declarations,
     structural_method_names,
     substitute_type_variables,
 )
@@ -410,6 +412,19 @@ def analyzed_iterable_protocol(value) -> IterableProtocol | None:
         value_obj(*([object_type] * type_argument_count)),
         representation,
     )
+
+
+def inline_argument_protocol(value):
+    # Inherited native methods can still be lazy after generic specialization.
+    # Resolve their signatures before emission without retaining iterator code.
+    while True:
+        try:
+            return analyzed_iterable_protocol(value)
+        except DependencyError as dependency:
+            method = dependency.class_or_func
+            if not isinstance(method, Function) or method.is_analyzed:
+                raise
+            annotate_types(method)
 
 
 def type_has_ordinary_float(value_type, representation) -> bool:
@@ -884,7 +899,7 @@ def declared_protocol_method(cls, name, declaration):
     """
     method = cls.find_attrs(name)
     declared = declaration.fget if isinstance(declaration, property) else declaration
-    return method if isinstance(method, Function) and method.py_func is declared else None
+    return method if isinstance(method, Function) and method.py_declaration is declared else None
 
 
 def runtime_dunder_methods(value_type, *method_names):
@@ -1096,6 +1111,50 @@ def accepts_static_array_argument(function: Function) -> bool:
     )
 
 
+def javascript_format_protocols(arguments, methods):
+    # A fresh empty display can have erased type object, but it cannot
+    # contain a user-defined renderer. It still needs Python formatting.
+    types = []
+    empty_display = False
+    for argument in arguments:
+        if (isinstance(argument, ast.Dict) and not argument.keys
+                or isinstance(argument, (ast.List, ast.Tuple, ast.Set)) and not argument.elts):
+            empty_display = True
+        else:
+            types.append(analyzed_value_type(argument))
+
+    seen = set()
+    protocols = []
+
+    def retain(value_type, names):
+        for member in get_type_members(value_type):
+            if (member, names) in seen:
+                continue
+            seen.add((member, names))
+            if isinstance(member, TypedDictClass):
+                for key in member.annotations:
+                    retain(member.field_type(key), ("__repr__",))
+            elif not member.container.scope.is_builtins:
+                protocols.append((member, names))
+            elif member.generic_name in {"list", "tuple", "set", "dict"}:
+                for item in (member.generic_types or {}).values():
+                    retain(item, ("__repr__",))
+            elif member.generic_name == "object":
+                protocols.append((member, names))
+                # An erased argument may itself be a container. Its items
+                # need repr even when their own top-level str takes priority.
+                if "__str__" in names:
+                    protocols.append((member, ("__repr__",)))
+
+    for value_type in types:
+        retain(value_type, methods)
+    return protocols, empty_display or any(
+        not member.container.scope.is_builtins
+        or member.generic_name in {"object", "type", "list", "dict", "set"}
+        for member, _ in seen
+    )
+
+
 class LoopBreakFinder(ast.NodeVisitor):
     def __init__(self):
         self.found = False
@@ -1241,6 +1300,51 @@ class _CallAnalysis:
             result_representation,
         )
         return result
+
+    def runtime_call(self, runtime, result_type, args):
+        """Call a selected helper with already analyzed arguments."""
+        helper = resolve_imported(runtime, self.visitor.module)
+        if not helper.signature_analyzed:
+            raise DependencyError(helper)
+        return self.visitor.call_node(
+            self.node, BUILTINS.search(result_type),
+            func=Name(helper, runtime_dependency=helper), args=args, keywords=[],
+        )
+
+    @staticmethod
+    def numeric_argument(value):
+        numbers = (BUILTINS.search("int"), BUILTINS.search("float"), BUILTINS.search("bool"))
+        return all(member in numbers for member in get_type_members(analyzed_value_type(value)))
+
+    def integer_conversion(self, runtime):
+        call = self.standard()
+        if call.keywords or len(call.args) > 1:
+            return call
+        integer = BUILTINS.search("int")
+        if not call.args:
+            return Constant(integer, value=0)
+        value, = call.args
+        if isinstance(value, Constant) and type(value.value) in (int, bool):
+            return Constant(integer, value=int(value.value))
+        source = analyzed_value_type(value)
+        numeric = analyzed_numeric_format(value)
+        if source is BUILTINS.search("bool"):
+            return self.visitor.normalize_integer_index_value(self.node, value)
+        if (source is integer and numeric is not None
+                and numeric.kind == "integer" and numeric.bits <= 32):
+            # Drop the storage format on the result, not on the operand.
+            return StaticCast(call.value_obj, value, lineno=self.node.lineno)
+        if self.numeric_argument(value):
+            return self.runtime_call(runtime, "int", call.args)
+        return call
+
+    def float_conversion(self, runtime):
+        call = self.standard()
+        if len(call.args) != 1 or call.keywords:
+            return call
+        if self.numeric_argument(call.args[0]):
+            return call
+        return self.runtime_call(runtime, "float", call.args)
 
     def round(self, runtime):
         result = self.standard()
@@ -1837,32 +1941,37 @@ class _CallAnalysis:
             ),
         )
 
-    def argument_dunders(self, *method_names):
+    def print_arguments(self, *, joined, fallback, writer):
         result = self.standard()
-        methods = [
-            method
-            for argument in result.args
-            for method in runtime_dunder_methods(
-                analyzed_value_type(argument),
-                *method_names,
-            )
-        ]
-        result.runtime_methods = tuple(
-            dict.fromkeys((*result.runtime_methods, *methods))
-        )
+        protocols, needs_renderer = javascript_format_protocols(result.args, ("__str__", "__repr__"))
+        if not joined and not needs_renderer:
+            return result
+        # Tuples need a distinct formatter because JS erases them to arrays.
+        self.stringify_arguments("tuple", deferred=True, fallback=fallback)
+        if (any(isinstance(arg, ast.Starred) for arg in result.args)
+                or any(kw.arg != "sep" for kw in result.keywords)
+                or joined and any(name.startswith("_stringify") for name in result.dependency_objects)):
+            result.dependency_objects["_writer"] = resolve_imported(writer, self.visitor.module)
+        result.runtime_protocols = (*result.runtime_protocols, *protocols)
         return result
 
-    def stringify_arguments(self, *type_names):
+    def stringify_arguments(self, *type_names, deferred=False, fallback=None):
         result = self.standard()
         for index, argument in enumerate(result.args):
             argument_type = analyzed_value_type(argument)
-            if (
-                not isinstance(argument_type, Class)
-                or argument_type.generic_name not in type_names
-            ):
+            if not any(is_builtin_class(argument_type, name) for name in type_names):
+                if fallback is not None and (helper := fallback(argument_type)) is not None:
+                    result.dependency_objects[f"_stringify{index}"] = resolve_imported(helper, self.visitor.module)
                 continue
             method = argument_type.find("__str__")
             assert isinstance(method, Function)
+            if deferred or isinstance(argument, ast.Starred):
+                # Keep the original argument alive until all remaining
+                # arguments have run; they may mutate it before rendering.
+                helper = method.inline_call
+                assert helper is not None
+                result.dependency_objects[f"_stringify{index}"] = resolve_imported(helper, self.visitor.module)
+                continue
             return_type = method.return_type or method.declared_return_type
             assert isinstance(return_type, Class)
             result.args[index] = self.visitor.call_node(
@@ -3692,8 +3801,8 @@ class InferenceVisitor(ast.NodeVisitor):
         if not when_true:
             if not nonmatching:
                 return None
-            return value_node, UnionType(types=nonmatching).type
-        if matching and not any(
+            value_type = UnionType(types=nonmatching).type
+        elif matching and not any(
             is_isinstance_match(target, member)
             for member in nonmatching
             for target in target_types
@@ -3896,6 +4005,10 @@ class InferenceVisitor(ast.NodeVisitor):
                 else:
                     if isinstance(declared, Instance) and declared.storage_declaration.has_declared_type:
                         value.storage_binding = declared.storage_declaration
+                if self.module.backend == "js" and value.storage_binding is None:
+                    # A newly inferred join has no common storage declaration.
+                    # Keep its incoming bindings for late formatter discovery.
+                    value.branch_bindings = tuple(item.storage_declaration for item in branch_values)
                 apply_representation(
                     value,
                     merged_representation(value_type, typed_representations),
@@ -3971,7 +4084,9 @@ class InferenceVisitor(ast.NodeVisitor):
                        and node.attr in self.attribute_names(member._self)
                        for member in get_type_members(receiver))
 
-        return self.narrow(value_node, value_type) if readable(value_node) else self
+        if not readable(value_node):
+            return self
+        return self.narrow(value_node, value_type)
 
     def initialized_conditions(self, analyzed: ast.If):
         for when_true, narrowings in enumerate(analyzed.condition_narrowings):
@@ -4746,7 +4861,9 @@ class InferenceVisitor(ast.NodeVisitor):
                     value = value.narrowed_from
             elif target.id in self.scope.names:
                 return
-            self.scope.add(value.reassign(target.id, self.scope, self.func))
+            isolated = value.reassign(target.id, self.scope, self.func)
+            isolated.storage_binding = value.storage_declaration
+            self.scope.add(isolated)
 
     def capture_assignment_value(self, value):
         # Executable-scope names remain unique across branch visitors and cannot
@@ -5101,7 +5218,7 @@ class InferenceVisitor(ast.NodeVisitor):
         ):
             item_obj = item_type("$unpack", self.scope, self.func)
             apply_representation(item_obj, item_representation)
-            item = UnpackItem(item_obj, index, lineno=target.lineno)
+            item = UnpackItem(item_obj, index, value, lineno=target.lineno)
             assignment = ast.Assign(
                 targets=[item_target],
                 value=item,
@@ -7260,7 +7377,7 @@ class InferenceVisitor(ast.NodeVisitor):
         if (
             args
             and numeric.kind == "integer"
-            and numeric.domain == "portable"
+            and numeric.domain in {"portable", "javascript"}
             and any(member.generic_name == "float" for member in get_type_members(analyzed_value_type(args[0])))
         ):
             source = getattr(args[0], "python_node", args[0])
@@ -8629,7 +8746,7 @@ class InferenceVisitor(ast.NodeVisitor):
         if (
             args
             and numeric_constructor_format.kind == "integer"
-            and numeric_constructor_format.domain == "portable"
+            and numeric_constructor_format.domain in {"portable", "javascript"}
             and analyzed_value_type(value).generic_name == "float"
             and (literal := float_literal(getattr(value, "python_node", value)))
             is not None
@@ -8663,6 +8780,8 @@ class InferenceVisitor(ast.NodeVisitor):
 
     def numeric_cast(self, value, storage_format):
         """Convert one result without relabeling the source expression/storage."""
+        if getattr(value, "numeric_cast", None) == storage_format:
+            return value
         numeric_name = "int" if storage_format.kind == "integer" else "float"
         numeric_type = BUILTINS.search(numeric_name)
         value_obj = numeric_type(
@@ -9332,13 +9451,19 @@ class InferenceVisitor(ast.NodeVisitor):
             return Constant(none_type, value=None)
         self.ensure_call_signature_ready(node, called_function)
         self.expand_static_call_keywords(node, call_target)
+        analysis_function = called_function
+        if (analysis_function is None and numeric_constructor_format is None
+                and isinstance(call_target, Class) and call_target.container.scope.is_builtins):
+            # Builtin constructors use the class as their call target, but
+            # their inline implementation and analysis hook live on __init__.
+            analysis_function = call_target.inline_constructor
         if (
-            called_function is not None
-            and called_function.analysis is not None
+            analysis_function is not None
+            and analysis_function.analysis is not None
             and node not in self.active_call_analysis
         ):
-            return called_function.analysis(_CallAnalysis(
-                self, node, called_function,
+            return analysis_function.analysis(_CallAnalysis(
+                self, node, analysis_function,
                 receiver=func.value if isinstance(func, Attribute) else None,
             ))
         (
@@ -10382,7 +10507,14 @@ class InferenceVisitor(ast.NodeVisitor):
         return args, keywords
 
     def normalize_integer_index_value(self, source, value):
-        if _ACTIVE_ENVIRONMENT.get().name != "js" or not any(
+        if _ACTIVE_ENVIRONMENT.get().name != "js":
+            return value
+        if analyzed_value_type(value) is BUILTINS.search("bool"):
+            return self.call_node(
+                source, BUILTINS.search("int"), func=Name(BUILTINS.search("bool_to_int")),
+                args=[value], keywords=[],
+            )
+        if not any(
             python_builtins.is_int64_format(numeric)
             for numeric in possible_numeric_formats((value,))
         ):
@@ -12293,7 +12425,12 @@ class InferenceVisitor(ast.NodeVisitor):
             for branch_scope in reversed(scopes):
                 for name, value in branch_scope.names.items():
                     if isinstance(value, Instance):
+                        original = value
                         value = value.reassign(name, snapshot_scope, self.func)
+                        if self.module.backend == "js" and value.storage_binding is None:
+                            # A break snapshots the scope, not the value. Keep
+                            # the binding that can supply this exit at runtime.
+                            value.branch_bindings = (original,)
                     snapshot_scope.add(value, name)
             snapshot = self.child_visitor(snapshot_scope)
             if self.pending_finally_breaks:
@@ -15570,6 +15707,7 @@ class CallGraphVisitor(ast.NodeVisitor):
     def __init__(self, func: Function, entry_point: Function):
         self.func = func
         self.entry_point = entry_point
+        self.caller = None
 
     def visit(self, node):
         # Conversions can occur on any expression, including a bare name or
@@ -15580,6 +15718,9 @@ class CallGraphVisitor(ast.NodeVisitor):
             self.retain_runtime_protocol(receiver_type, names)
         for source, target in getattr(node, "conversion_views", ()):
             self.retain_view_source(source, target)
+        if (isinstance(node, Call) and node.args and _ACTIVE_ENVIRONMENT.get().name == "js"
+                and getattr(node.func.obj, "inline_decorator", None)):
+            node.inline_argument_protocols = tuple(inline_argument_protocol(arg) for arg in node.args)
         return super().visit(node)
 
     @classmethod
@@ -15702,24 +15843,8 @@ class CallGraphVisitor(ast.NodeVisitor):
         self.enter_overrides(func, func.cls)
 
     def retain_receiver_declaration(self, func: Function, receiver):
-        value = analyzed_value_object(receiver)
-        if not isinstance(value, Instance):
-            return
-        declared = value.storage_declaration
-        if isinstance(declared, Instance):
-            declared = declared.cls
-        # A mutable field's refinement can outlive a mutation. Keep the stored
-        # receiver's member available, not only the selected subtype override.
-        for member in get_type_members(declared):
-            if (not isinstance(member, Class) or member is value.cls
-                    or member.container.scope.is_builtins
-                    or not is_subclass(func.cls, member)):
-                continue
-            inherited = member.find_attrs(func.name)
-            if func.is_property_setter and isinstance(inherited, Function):
-                inherited = inherited.property_setter
-            if isinstance(inherited, Function) and inherited is not func:
-                self.enter_virtual(inherited)
+        for inherited in receiver_declarations(func, analyzed_value_object(receiver)):
+            self.enter_virtual(inherited)
 
     def enter_virtual_reference(self, func: Function, receiver):
         self.retain_receiver_declaration(func, receiver)
@@ -16264,9 +16389,36 @@ class CallGraphVisitor(ast.NodeVisitor):
             self.enter_code_references(func, source)
             return
         if self.entry_point not in func.visited:
-            type(self)(func, self.entry_point).visit(func.node)
+            child = type(self)(func, self.entry_point)
+            child.caller = self
+            child.visit(func.node)
+
+    def check_host(self, node, name, required):
+        target = "browser" if node_console.get() is None else "node"
+        if required != target:
+            path = []
+            visitor = self
+            while visitor is not None:
+                current = visitor.func
+                path.append(f"{current.cls.name}.{current.name}" if current.cls else current.name)
+                if current is self.entry_point:
+                    break
+                visitor = visitor.caller
+            module = self.func.cls.container if self.func.cls else self.func.container
+            message = f"{name} requires the {required} host; this is a {target} build"
+            hint = f"Select a {target}-compatible implementation at the entry point."
+            if name == "input":
+                message = "input() requires a terminal; browser builds have no standard input"
+                hint = "Select a browser-compatible reader at the entry point."
+            module.context.error(
+                self.func.source_fragment, node, DiagnosticCode.UNSUPPORTED_SYNTAX, message,
+                help=f"Reached via {' -> '.join(reversed(path))} -> {name}. {hint}",
+            )
 
     def visit_FunctionDef(self, node: FunctionDef):
+        if self.func.host_references:
+            for host, (source, name) in self.func.host_references.items():
+                self.check_host(source, name, host)
         self.mark_visited(node.obj)
         for arg in (*node.args.posonlyargs, *node.args.args):
             self.visit(arg)
@@ -16515,6 +16667,8 @@ class CallGraphVisitor(ast.NodeVisitor):
                 node.obj.container,
                 Module,
             ):
+                if host := own_js_metadata(node.obj.py_obj, "host"):
+                    self.check_host(node, node.obj.name, host)
                 self.mark_visited(node.obj)
                 if node.obj.static_value is None:
                     self.enter_class(node.obj.cls)
@@ -17233,6 +17387,24 @@ class JavaScriptInferenceVisitor(InferenceVisitor):
 
     numeric_domains = frozenset({"portable", "wgsl", "javascript"})
 
+    def dispatch_dunder_call(self, builtin, method_name, args, keywords):
+        result = super().dispatch_dunder_call(builtin, method_name, args, keywords)
+        if method_name == "__repr__":
+            protocols, _ = javascript_format_protocols(args, ("__repr__",))
+            # Dunder lowering can move the operand to the method receiver.
+            result.runtime_protocols = (*result.runtime_protocols, *protocols)
+        return result
+
+    def function_reference(self, function, node):
+        # Inlining can erase the original target. Diagnose only when a call
+        # or protocol reaches the enclosing function from this entry point.
+        if host := own_js_metadata(function.py_func, "host"):
+            if self.func.host_references is None:
+                self.func.host_references = {}
+            name = "input" if function.py_func is python_builtins._input else function.name
+            self.func.host_references.setdefault(host, (node, name))
+        return super().function_reference(function, node)
+
     def analyze_binary_operation(self, node, left, right):
         if not getattr(node, "augmented", False):
             return super().analyze_binary_operation(node, left, right)
@@ -17259,11 +17431,23 @@ class JavaScriptInferenceVisitor(InferenceVisitor):
         return result
 
 
+def finalize_javascript_analysis(root):
+    # Decorated helpers are analyzed eagerly, but only a reachable reader
+    # needs the terminal host. A retained formatter can be its sole caller.
+    host = node_console.get()
+    if host is not None and any(
+        isinstance(obj, Function) and obj.py_func is read_utf8_line and root in obj.visited
+        for obj in root.compilation_objects
+    ):
+        host.add("input")
+
+
 JS_ENVIRONMENT = AnalysisEnvironment(
     "js",
     JS_BUILTINS,
     PYJS_LIBRARY_MAPPINGS,
     JavaScriptInferenceVisitor,
+    analysis_finalizer=finalize_javascript_analysis,
 )
 _ACTIVE_ENVIRONMENT = ContextVar(
     "pyjs_analysis_environment",

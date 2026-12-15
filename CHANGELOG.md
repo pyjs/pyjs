@@ -7,9 +7,22 @@
   Stored-field guards account for aliases and intervening calls. Capture
   a checked value in a local if the field might change before you use it.
 
+- JavaScript builds report the call path to incompatible host dependencies
+  such as terminal input in a browser or `window` in a Node entry.
+
 - Android gesture handlers can read the system touch-and-hold delay with
   `long_press_timeout()`, invoke a view's native `performLongClick()`, and
   cancel queued gestures through the native pending-input lifecycle.
+
+- Run a terminal application with Node, LLVM or the JVM. All three
+  support `input()`, catchable EOF and inclusive `random.randint()`.
+  Pass `input` directly as a `Callable[[str], str]` callback.
+  JVM and LLVM executables select a named entry with `--entry` (default
+  `main`). Build a runnable JAR with `pyjs build --target jvm`.
+  **Breaking change:** LLVM no longer wraps top-level statements in files
+  or `-m` modules automatically. Move them into a function named `main` or
+  select a function with `--entry`. Bare snippets still work with `-c` or
+  standard input.
 
 - In generated Tailwind stylesheets, enabled buttons and other action
   controls use a pointing-hand cursor. Text inputs keep their editing cursor,

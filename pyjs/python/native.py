@@ -24,6 +24,7 @@ from pyjs.decorators import (
     configure_js,
     configure_parameter_lifetimes,
     is_declaration,
+    js,
     llvm,
     preserves_numeric_format,
 )
@@ -1631,6 +1632,15 @@ del _base_function
 
 configure_js(_format, analysis=lambda call: call.standard(defer_representation_arguments=(0,)))
 configure_js(_ascii, analysis=lambda call: call.standard(defer_representation_arguments=(0,)))
+
+
+@js
+def _input(prompt: str = "", /) -> str: ...
+
+
+@_input.value
+def _input(prompt: str, /) -> str:
+    return input(prompt)
 
 
 def _print(*values: object, sep: str | None = " ", end: str | None = "\n",

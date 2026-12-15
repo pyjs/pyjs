@@ -1,6 +1,6 @@
 """Experimental JVM bytecode backend."""
 
-import math
+import math as _math
 import time as _time
 from collections.abc import Iterator
 
@@ -84,7 +84,7 @@ def parse_double(value: str) -> float:
 @jvm.native("java/lang/Double", name="toString")
 def double_to_string(value: float) -> str:
     """Format a finite double for a JVM-facing application."""
-    if not math.isfinite(value):
+    if not _math.isfinite(value):
         raise ValueError("non-finite JVM formatting is not portable to Python")
     return str(value)
 

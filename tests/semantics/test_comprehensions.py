@@ -233,7 +233,7 @@ def test_enumerate_and_zip_infer_each_tuple_item_type():
                 console.log(index, name);
             }
             for (var [name, score] of (function*(iterables){const iterators=iterables.map(value=>value[Symbol.iterator]());while(iterators.length){const values=iterators.map(iterator=>iterator.next());if(values.some(value=>value.done))return;yield values.map(value=>value.value)}})([['a'], [3]])) {
-                console.log(name, score);
+                console.log([name, score].join(' '));
             }
         }
         """,

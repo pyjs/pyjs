@@ -54,14 +54,41 @@ def test_cli_compiles_node_module(tmp_path, program, node):
     assert result.stdout == "node filesystem works True\n"
 
 
-def test_native_errors_map_to_python_lines(tmp_path, monkeypatch, node):
+def test_node_module_build_imports_setup_but_not_guard_and_exports_callable(tmp_path, node):
+    source = tmp_path / "terminal_module.py"
+    source.write_text(
+        "print('setup')\n"
+        "def main() -> str:\n"
+        "    print(input('read>'))\n"
+        "    return 'result'\n"
+        "if __name__ == '__main__': print(main())\n"
+    )
+    target = tmp_path / "terminal.cjs"
+    result = subprocess.run(
+        [sys.executable, "-m", "pyjs", "build", "--target", "node", "terminal_module:main", "-o", str(target)],
+        cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
+        input="", text=True, capture_output=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[0] == "setup" and "read>" not in result.stdout
+    direct = subprocess.run([*node, target], input="run\n", text=True, capture_output=True, timeout=10)
+    assert (direct.returncode, direct.stdout, direct.stderr) == (0, "read>run\n", "")
+    required = subprocess.run(
+        [*node, "-e", "console.log(require(process.argv[1]).main())", target],
+        input="call\n", text=True, capture_output=True, timeout=10,
+    )
+    assert (required.returncode, required.stdout, required.stderr) == (0, "read>call\nresult\n", "")
+
+
+@pytest.mark.parametrize("message", ['"mapped failure"', 'input("message>")'])
+def test_native_errors_map_to_python_lines(tmp_path, monkeypatch, node, message):
     source = tmp_path / "node_error_sample.py"
-    source.write_text('from pyjs import js\n@js\ndef main():\n    raise ValueError("mapped failure")\n')
+    source.write_text(f'from pyjs import js\n@js\ndef main():\n    raise ValueError({message})\n')
     monkeypatch.syspath_prepend(tmp_path)
     try:
         module = importlib.import_module("node_error_sample")
         target = build_node(module.main, tmp_path / "failure.cjs")
-        result = subprocess.run([*node, target], text=True, capture_output=True)
+        result = subprocess.run([*node, target], text=True, capture_output=True, input="mapped failure\n")
         assert result.returncode == 1
         assert "mapped failure" in result.stderr
         assert f"{source}:4:" in result.stderr

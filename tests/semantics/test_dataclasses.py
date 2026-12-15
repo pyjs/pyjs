@@ -248,8 +248,16 @@ def test_dataclass_analysis_and_javascript_are_explicit_value_class_code():
                 }
             }
 
+            static #reprActive = new globalThis.WeakSet();
             __repr__() {
-                return 'Point(x=' + String(this.x) + ', y=' + String(this.y) + ', labels=' + $repr_value(this.labels) + ')';
+                const $active = Point.#reprActive;
+                if ($active.has(this)) return '...';
+                $active.add(this);
+                try {
+                    return 'Point(x=' + String(this.x) + ', y=' + String(this.y) + ', labels=' + $repr_value(this.labels) + ')';
+                } finally {
+                    $active.delete(this);
+                }
             }
 
             __eq__(other) {

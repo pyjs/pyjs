@@ -1488,6 +1488,47 @@ def test_optional_values_narrow_after_loop_control_guards():
     )
 
 
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_reordered_keywords_evaluate_once_before_binding(asynchronous):
+    prefix, wait = ("async ", "await ") if asynchronous else ("", "")
+    assert_semantics(f"""
+        import asyncio
+        from random import randint
+        from pyjs import js
+
+        @js
+        {prefix}def take(n: int) -> int:
+            print(n)
+            if n < 0:
+                raise ValueError("stop")
+            return n
+
+        @js
+        class Pair:
+            def __init__(self, a: int, b: int):
+                self.value = a * 10 + b
+
+            def add(self, x: int, y: int, z: int = 1) -> int:
+                return self.value + x * 100 + y * 10 + z
+
+        @js
+        def receiver(pair: Pair) -> Pair:
+            print("receiver")
+            return pair
+
+        {prefix}def main() -> None:
+            pair = Pair(b={wait}take(2), a={wait}take(1))
+            print(receiver(pair).add({wait}take(3), z={wait}take(5), y={wait}take(4)))
+            print(randint(b={wait}take(7), a={wait}take(6) + 1))
+            try:
+                randint(b={wait}take(-1), a={wait}take(8))
+            except ValueError:
+                print("stopped")
+
+        {"asyncio.run(main())" if asynchronous else "main()"}
+    """)
+
+
 def test_keyword_call_shapes_match_python_semantics():
     assert_semantics(
         """\

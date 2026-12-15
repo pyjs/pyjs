@@ -26,14 +26,14 @@ def cli(*arguments, cwd, stdin=None):
 def test_native_input_modes(tmp_path, mode):
     source = "print('hello')\n"
     if mode in ("file", "module"):
-        (tmp_path / "hello.py").write_text(source, encoding="utf-8")
+        (tmp_path / "hello.py").write_text("def main() -> None:\n    " + source, encoding="utf-8")
         arguments = ["hello.py"] if mode == "file" else ["-m", "hello"]
     elif mode == "package":
         package = tmp_path / "hello"
         package.mkdir()
         (package / "__init__.py").touch()
         (package / "greeting.py").write_text("def message() -> str: return 'hello'\n", encoding="utf-8")
-        (package / "__main__.py").write_text("from .greeting import message\nprint(message())\n", encoding="utf-8")
+        (package / "__main__.py").write_text("from .greeting import message\ndef main() -> None:\n    print(message())\n", encoding="utf-8")
         arguments = ["-m", "hello"]
     else:
         arguments = ["-c", source] if mode == "command" else ["-"]
@@ -307,8 +307,8 @@ def test_file_input_does_not_replace_stdlib_module(tmp_path, build):
 
 
 @pytest.mark.parametrize("source,matches", [
-    ("print(sum([1, 2, 3]))\n", True),
-    ("print('héllo\\r\\nworld')\n", True),
+    ("def main() -> None: print(sum([1, 2, 3]))\nif __name__ == '__main__': main()\n", True),
+    ("def main() -> None: print('héllo\\r\\nworld')\nif __name__ == '__main__': main()\n", True),
     ("def main() -> str: return 'native return value'\n", False),
 ])
 def test_native_performance_compares_real_processes(tmp_path, source, matches):

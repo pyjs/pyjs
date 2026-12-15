@@ -7,7 +7,7 @@ from pyjs.testing.helpers import (
 )
 from tests.backend_semantics import CHAINED_COMPARISON_CONTRACT
 
-from .helpers import assert_semantics
+from .helpers import RuntimeResult, assert_semantics, run_javascript
 
 
 def test_shared_chained_comparison_contract():
@@ -787,6 +787,95 @@ def test_common_integer_and_float_conversions_match_python():
             print(str(error))
         """
     )
+
+
+def test_int_specializes_numeric_arguments_without_reaching_the_text_parser():
+    actual, js = run_javascript("""
+        from pyjs import int8, int64, js
+
+        @js
+        def take(value: int) -> int:
+            print("once")
+            return value
+
+        @js
+        def main() -> None:
+            small = int8(127)
+            print(int(), int(False), int(take(1) > 0))
+            print(int(small) + 1, small + 1, int(int64(42)))
+            print(int(1.9), int(-1.9), int(-0.3))
+            try:
+                int(take(9007199254740991) + 1)
+            except ValueError:
+                print("unsafe")
+        main()
+    """)
+    assert actual == RuntimeResult(0, "once\n0 0 1\n128 -128 42\n1 -1 0\nonce\nunsafe\n", "")
+    assert "parse_integer" not in js
+    assert js.count("function number_to_integer(") == 1
+
+
+def test_int_preserves_dynamic_inputs_and_explicit_base_errors():
+    assert_semantics("""
+        from pyjs import js
+        @js
+        def convert(x: str | int) -> int:
+            return int(x)
+        @js
+        def main() -> None:
+            print(convert("1_000"), convert(7))
+            try:
+                int(42, base=10)
+            except TypeError:
+                print("bad base")
+        main()
+    """)
+
+
+def test_unicode_integer_text_matches_python():
+    assert_semantics(r"""
+        print(int("１２"), int("𝟡_٨"), int("\x85\u3000-४२\u00a0"), int("０x_a", 0))
+        for text in ["\ufeff1", "1\ufeff", "\x1c2", "１２__3", "²", "1\u20032"]:
+            try:
+                print(int(text))
+            except ValueError:
+                print("invalid")
+    """)
+
+
+def test_float_parser_shares_unicode_digits_and_validates_dynamic_strings():
+    assert_semantics(r"""
+        from pyjs import js
+        @js
+        def convert(value: str | float) -> float:
+            return float(value)
+        @js
+        def main() -> None:
+            print(convert(1.25), convert("　-１２.３_０e+०२ "))
+            for text in ["1__0", "_2", "1_.0", "2e_3", "i_nf", "\ufeff1", " "]:
+                try:
+                    print(convert(text))
+                except ValueError:
+                    print("invalid")
+        main()
+    """)
+
+
+def test_numeric_conversions_only_reach_text_helpers_when_needed():
+    actual, script = run_javascript("""
+        def main() -> None:
+            print(float(7), float(True), int(2.5))
+    """)
+    assert actual == RuntimeResult(0, "7.0 1.0 2\n", "")
+    assert "numeric_text" not in script
+    assert "parse_float" not in script
+    actual, script = run_javascript("""
+        def main() -> None:
+            print(int("１０"), float("２.０"), float("3_0"))
+    """)
+    assert actual == RuntimeResult(0, "10 2.0 30.0\n", "")
+    assert script.count("function numeric_text(") == 1
+    assert script.count("function float_digits(") == 1
 
 
 def test_integer_string_bases_match_python():
