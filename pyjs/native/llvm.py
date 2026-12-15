@@ -48,6 +48,7 @@ from pyjs.analysis.lifetime import LifetimeBoundary
 from pyjs.analysis.objects import (
     CallableClass,
     ChainedCompare,
+    CheckedReceiver,
     Class,
     EvaluateOnce,
     Function,
@@ -2334,6 +2335,12 @@ class FunctionEmitter:
                 return persistent.load(self, entry, node)
         if isinstance(node, tagged.Value):
             return node.kind, node.value
+        if isinstance(node, CheckedReceiver):
+            kind, value = self.expression(node.value)
+            self.guard_exception(node, nullable.present(self, kind, value), "AttributeError", node.message)
+            if kind == tagged.STORAGE:
+                return tagged.narrow(self, value, analyzed_value_type(node), node)
+            return self.coerce_value(kind, value, self.expression_type(node), node)
         if isinstance(node, StaticCast):
             object_values.check_static_cast(node, classes=self.module.classes)
             kind, value = self.expression(node.value)

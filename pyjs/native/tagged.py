@@ -72,6 +72,10 @@ def builtin_call(e, node):
         if member.generic_name == "NoneType":
             e.guard_exception(node, "false", "TypeError", missing)
             return "zeroinitializer"
+        if name == "len" and collection_ops.builtin_name(member) in {"int", "float", "bool"}:
+            message = f"object of type '{member.generic_name}' has no len()"
+            e.guard_exception(node, "false", "TypeError", message)
+            return "0"
         selected = ast.Call(func=node.func, args=[], keywords=[])
         selected.__dict__.update(vars(node))
         # Plain ast.Call stores its result directly; the analyzed Call class

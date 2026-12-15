@@ -8,6 +8,11 @@ from pyjs.analysis.source import analyze_source
 from pyjs.testing.helpers import aa, aat, ad, at
 
 
+def assert_checked_upper(source, filename, environment=None):
+    with analyze_source(source, filename=filename, environment=environment) as analysis:
+        assert "$require_receiver(value, 'upper')" in analysis.types
+
+
 def test_simple_assignment():
     aat(
         "a = 9",
@@ -317,24 +322,14 @@ def test_conditional_optional_initialization_does_not_narrow_unsafely():
 
 
 def test_optional_join_checks_the_previously_present_branch_too():
-    ad(
-        '''\
+    assert_checked_upper('''\
         def main(value: str | None):
             if value is not None:
                 value = None
             else:
                 value = "found"
             print(value.upper())
-        ''',
-        '''
-          File "optional_join.py", line 6
-            print(value.upper())
-                  ^^^^^^^^^^^
-        pyjs.CompilationError: Attribute 'upper' is not defined on every member of str | NoneType [PYJS1003]
-        help: Missing from NoneType. Narrow the value with isinstance() before accessing 'upper'.
-        ''',
-        filename="optional_join.py",
-    )
+        ''', "optional_join.py")
 
 
 @pytest.mark.parametrize("proof", [
@@ -355,13 +350,7 @@ def test_compound_writes_invalidate_optional_proofs(proof, write):
         "def main(value: str | None, enabled: bool, items: list[str | None]):\n"
         + textwrap.indent(proof + "\n" + write + "\nprint(value.upper())\n", "    ")
     )
-    ad(source, f'''
-          File "compound_write.py", line {len(source.splitlines())}
-            print(value.upper())
-                  ^^^^^^^^^^^
-        pyjs.CompilationError: Attribute 'upper' is not defined on every member of str | NoneType [PYJS1003]
-        help: Missing from NoneType. Narrow the value with isinstance() before accessing 'upper'.
-    ''', filename="compound_write.py")
+    assert_checked_upper(source, "compound_write.py")
 
 
 def test_writes_on_exited_branches_keep_optional_proofs():
@@ -513,17 +502,11 @@ def test_writes_reaching_later_code_still_invalidate_optional_proofs(body):
             if value is None:
                 return "absent"
     """) + textwrap.indent(body + "\nreturn value.upper()\n", "    ")
-    ad(source, f'''
-          File "reaching_write.py", line {len(source.splitlines())}
-            return value.upper()
-                   ^^^^^^^^^^^
-        pyjs.CompilationError: Attribute 'upper' is not defined on every member of str | NoneType [PYJS1003]
-        help: Missing from NoneType. Narrow the value with isinstance() before accessing 'upper'.
-    ''', filename="reaching_write.py")
+    assert_checked_upper(source, "reaching_write.py")
 
 
 def test_exited_branch_write_is_invalid_on_loop_backedge():
-    ad('''\
+    assert_checked_upper('''\
         def main(value: str | None, clear: bool, enabled: bool):
             if value is None:
                 return
@@ -533,17 +516,11 @@ def test_exited_branch_write_is_invalid_on_loop_backedge():
                     value = None
                     continue
                 enabled = False
-    ''', '''
-          File "exited_backedge.py", line 5
-            print(value.upper())
-                  ^^^^^^^^^^^
-        pyjs.CompilationError: Attribute 'upper' is not defined on every member of str | NoneType [PYJS1003]
-        help: Missing from NoneType. Narrow the value with isinstance() before accessing 'upper'.
-    ''', filename="exited_backedge.py")
+    ''', "exited_backedge.py")
 
 
 def test_finally_sees_writes_from_exited_branches():
-    ad('''\
+    assert_checked_upper('''\
         def main(value: str | None, clear: bool) -> int:
             if value is None:
                 return 0
@@ -554,30 +531,18 @@ def test_finally_sees_writes_from_exited_branches():
             finally:
                 print(value.upper())
             return 2
-    ''', '''
-          File "exited_finally.py", line 9
-            print(value.upper())
-                  ^^^^^^^^^^^
-        pyjs.CompilationError: Attribute 'upper' is not defined on every member of str | NoneType [PYJS1003]
-        help: Missing from NoneType. Narrow the value with isinstance() before accessing 'upper'.
-    ''', filename="exited_finally.py")
+    ''', "exited_finally.py")
 
 
 def test_optional_proof_is_invalid_on_loop_backedge():
-    ad('''\
+    assert_checked_upper('''\
         def main(value: str | None, enabled: bool):
             if value is None:
                 return
             while enabled:
                 print(value.upper())
                 value = None
-    ''', '''
-          File "backedge.py", line 5
-            print(value.upper())
-                  ^^^^^^^^^^^
-        pyjs.CompilationError: Attribute 'upper' is not defined on every member of str | NoneType [PYJS1003]
-        help: Missing from NoneType. Narrow the value with isinstance() before accessing 'upper'.
-    ''', filename="backedge.py")
+    ''', "backedge.py")
 
 
 def test_independent_loop_widenings_share_one_function_retry():
@@ -618,13 +583,7 @@ def test_exception_entry_invalidates_proofs_from_protected_writes(region, backen
         "    if value is None:\n        return\n"
         + textwrap.indent(region + "\n", "    ")
     )
-    ad(source, f'''
-          File "exception_entry.py", line {len(source.splitlines())}
-            return value.upper()
-                   ^^^^^^^^^^^
-        pyjs.CompilationError: Attribute 'upper' is not defined on every member of str | NoneType [PYJS1003]
-        help: Missing from NoneType. Narrow the value with isinstance() before accessing 'upper'.
-    ''', filename="exception_entry.py", environment=NATIVE_ENVIRONMENT if backend == "llvm" else None)
+    assert_checked_upper(source, "exception_entry.py", environment=NATIVE_ENVIRONMENT if backend == "llvm" else None)
 
 
 @pytest.mark.parametrize("condition", [
@@ -632,20 +591,14 @@ def test_exception_entry_invalidates_proofs_from_protected_writes(region, backen
     "value is not None and enabled",
 ])
 def test_surviving_branch_checks_writes_for_every_guard(condition):
-    ad(f'''\
+    assert_checked_upper(f'''\
         def main(value: str | None, enabled: bool):
             if {condition}:
                 value = None
             else:
                 return
             print(value.upper())
-    ''', '''
-          File "surviving_branch.py", line 6
-            print(value.upper())
-                  ^^^^^^^^^^^
-        pyjs.CompilationError: Attribute 'upper' is not defined on every member of str | NoneType [PYJS1003]
-        help: Missing from NoneType. Narrow the value with isinstance() before accessing 'upper'.
-    ''', filename="surviving_branch.py")
+    ''', "surviving_branch.py")
 
 
 def test_unpacking_can_establish_optional_presence():

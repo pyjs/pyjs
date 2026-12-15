@@ -7,6 +7,26 @@ from pyjs.analysis.lifetime import LifetimeBoundary
 from tests.transpiler.test_ir import analyze_ir
 
 
+@pytest.mark.parametrize("receiver", ["holder", "cast(Holder, holder)"])
+def test_checked_receiver_preserves_native_lifetime_edges(receiver):
+    with analyze_ir(f'''
+        from typing import cast
+        from pyjs.native import gc_pin
+        class Holder:
+            def __init__(self, value: str):
+                self.value = value
+            def retain(self):
+                gc_pin(self)
+        def main(holder: Holder | None, value: str):
+            {receiver}.value = value
+            {receiver}.retain()
+    ''') as analysis:
+        validate_program_ir(build_program_ir(analysis.entry_point))
+        summary = analysis.entry_point.ir.lifetime
+        assert "holder" in summary.external_parameters
+        assert ("holder", "value") in summary.parameter_containment
+
+
 @pytest.mark.parametrize("annotation", ["", ": str"])
 def test_property_assignment_uses_setter_not_getter_effects(annotation):
     with analyze_ir(f'''

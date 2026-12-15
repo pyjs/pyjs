@@ -15,7 +15,9 @@ from tests.backend_semantics import (
     EXCEPTION_CONTROL_FLOW_CONTRACT,
     EXCEPTION_HIERARCHIES,
     EXCEPTION_VALUE_IDENTITY_CONTRACT,
+    FIELD_FLOW_CONTRACT,
     KEY_ERROR_CONTRACT,
+    NULLABLE_RECEIVER_CONTRACT,
     RUNTIME_EXCEPTION_CONTRACT,
     SCALAR_EXCEPTION_MESSAGE_CONTRACT,
 )
@@ -45,6 +47,18 @@ def assert_matches_python(source, directory):
 @pytest.mark.parametrize("contract", [EXCEPTION_CONTROL_FLOW_CONTRACT, EXCEPTION_CLEANUP_CONTRACT, RUNTIME_EXCEPTION_CONTRACT, SCALAR_EXCEPTION_MESSAGE_CONTRACT, EXCEPTION_VALUE_IDENTITY_CONTRACT], ids=["handlers", "cleanup", "runtime", "scalar-message", "owned-value"])
 def test_shared_exception_contract(tmp_path, contract):
     assert_matches_python(contract.source, tmp_path)
+
+
+@pytest.mark.parametrize("contract", [FIELD_FLOW_CONTRACT, NULLABLE_RECEIVER_CONTRACT],
+                         ids=["alias", "optional"])
+def test_field_access(tmp_path, contract):
+    assert_matches_python(contract.source, tmp_path)
+
+
+@pytest.mark.parametrize("contract", [FIELD_FLOW_CONTRACT, NULLABLE_RECEIVER_CONTRACT],
+                         ids=["alias", "optional"])
+def test_field_access_compiles_to_android_dex(tmp_path, contract):
+    assert_compiles_to_android_dex(contract.source, tmp_path)
 
 
 def test_shared_exception_cause_contract(tmp_path):

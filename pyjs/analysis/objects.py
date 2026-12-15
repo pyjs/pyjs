@@ -3045,6 +3045,7 @@ class GenericClass(Object):
 
 class Function(Object):
     scope: FunctionScope
+    field_flow = None
 
     def __init__(self, func: callable, container: Object):
         # staticmethod and classmethod descriptors do not expose __name__.
@@ -3140,6 +3141,7 @@ class Function(Object):
 
     def reset(self):
         self.is_analyzed = False
+        self.field_flow = None
         self.signature_analyzed = False
         self.scope.names = {}
         if self.cls is not None:
@@ -3448,6 +3450,8 @@ class DependencyError(Exception):
 
 
 class Instance(Object):
+    field_guard: ast.Attribute | None = None
+
     def __init__(
         self,
         name: str,
@@ -3521,6 +3525,7 @@ class Instance(Object):
         new.has_declared_type = self.has_declared_type
         new.storage_binding = self.storage_binding
         new.narrowed_from = getattr(self, "narrowed_from", None)
+        new.field_guard = self.field_guard
         apply_representation(new, self.representation)
         return new
 
@@ -3737,6 +3742,21 @@ class StaticCast(ast.expr):
         self.obj = obj
         self.value = value
         super().__init__(**kwargs)
+
+
+class CheckedReceiver(StaticCast):
+    """Evaluate and check the receiver at lookup time, before call arguments."""
+
+    _fields = ("value", "helper")
+
+    def __init__(self, obj, value, attribute, helper=None):
+        super().__init__(obj, value)
+        self.attribute = attribute
+        self.helper = helper
+
+    @property
+    def message(self):
+        return f"'NoneType' object has no attribute '{self.attribute}'"
 
 
 class AnalyzedExpression(ast.expr):

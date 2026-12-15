@@ -29,6 +29,7 @@ from .diagnostics import (
     Label,
     describe_type,
 )
+from .field_flow import FieldFlow
 from .generic_inference import (
     infer_representation_variables as infer_generic_representations,
 )
@@ -2468,6 +2469,8 @@ class InferenceVisitor(ast.NodeVisitor):
 
     def visit(self, node):
         result = super().visit(node)
+        if self.func.field_flow is not None:
+            self.func.field_flow.record(node, result)
         if isinstance(result, list):
             for replacement in result:
                 if isinstance(replacement, ast.AST):
@@ -2750,6 +2753,11 @@ class InferenceVisitor(ast.NodeVisitor):
         else:
             # A closure captures storage, not a snapshot of this flow proof.
             value.narrowed_from = analyzed_value_object(original)
+            if isinstance(value_node, ast.Attribute):
+                if self.func.field_flow is None:
+                    self.func.field_flow = FieldFlow(self.func)
+                    self.func.field_flow.record(value_node, original)
+                value.field_guard = value_node
             representation = narrowed_representation(
                 analyzed_value_type(original),
                 analyzed_representation(original),
@@ -5576,15 +5584,10 @@ class InferenceVisitor(ast.NodeVisitor):
             # Narrowed field facts are keyed by their source access path. The
             # captured receiver is an alias, so its read needs the same fact;
             # store validation still checks the field's declared type.
-            try:
-                narrowed = self.scope.lookup(ast.unparse(node.target))
-            except NameError:
-                pass
-            else:
-                if isinstance(narrowed, Instance):
-                    self.scope.add(narrowed.reassign(
-                        ast.unparse(write_target), self.scope, self.func,
-                    ))
+            if isinstance(target, Attribute) and getattr(target.obj, "field_guard", None) is not None:
+                captured = target.obj.reassign(ast.unparse(write_target), self.scope, self.func)
+                captured.field_guard = None
+                self.scope.add(captured)
         read_target = copy(write_target)
         read_target.ctx = ast.Load()
         bin_op_value = ast.BinOp(
@@ -5654,6 +5657,15 @@ class InferenceVisitor(ast.NodeVisitor):
 
     def resolve_implicit_attribute(self, node, value):
         return analyzed_value_type(value).find(node.attr)
+
+    def checked_receiver(self, node, value, optional, present):
+        obj = present("$receiver", self.scope, self.func)
+        apply_representation(obj, narrowed_representation(optional, analyzed_representation(value), present))
+        helper = None
+        if _ACTIVE_ENVIRONMENT.get().name == "js":
+            check = resolve_imported(python_builtins.require_receiver, self.module)
+            helper = Name(check, runtime_dependency=check)
+        return ast.copy_location(CheckedReceiver(obj, value, node.attr, helper), node.value)
 
     def visit_Attribute(self, node: ast.Attribute):
         value = self.visit(node.value)
@@ -5736,6 +5748,14 @@ class InferenceVisitor(ast.NodeVisitor):
                     help="Access the attribute through a concrete value instead.",
                 )
         union_type = self.receiver_union(value_obj)
+        if (union_type is not None and not getattr(node, "class_lookup", False)
+                and not (node.attr.startswith("__") and node.attr.endswith("__"))
+                and BUILTINS.search("NoneType") in union_type.types):
+            present = UnionType(types=[member for member in union_type.types
+                                       if member is not BUILTINS.search("NoneType")]).type
+            value = self.checked_receiver(node, value, union_type, present)
+            value_obj = value.obj
+            union_type = self.receiver_union(value_obj)
         if node.attr in {
             "__getitem__",
             "__slice__",
@@ -5788,6 +5808,9 @@ class InferenceVisitor(ast.NodeVisitor):
             else:
                 try:
                     attr = self.scope.lookup(ast.unparse(node))
+                    if (isinstance(attr, Instance) and attr.field_guard is not None
+                            and not self.func.field_flow.preserves(attr.field_guard, node, attr.cls)):
+                        raise NameError
                     if getattr(attr, "narrowed_from", None) is not None:
                         # Attribute proofs describe stored fields, not fresh
                         # getter results. Preserve the descriptor's own type.
@@ -17073,6 +17096,7 @@ def annotate_types(parent: Object):
                             raise RuntimeError("flow widening must make progress")
                         names.update(invalid)
                 func.is_analyzed = True
+                func.field_flow = None
             except DependencyError as e:
                 if isinstance(e.class_or_func, Class):
                     module = func.cls.container if func.is_method else func.container

@@ -59,25 +59,21 @@ class Owner:
 def test_property_guards_do_not_narrow_later_reads(environment, guard, body, inherited):
     body = body.replace("GUARD", guard.replace("value", "box.value")).replace("VALUE", "box.value")
     source = source_for(body, inherited)
-    with pytest.raises(CompilationError, match="Attribute 'upper' is not defined on every member") as caught:
-        analyze_source(source, wrap=False, environment=environment, filename="property_guard.py")
-    error = caught.value
-    assert error.diagnostic.code == "PYJS1003"
-    assert error.filename == "property_guard.py"
-    assert "box.value.upper()" in source.splitlines()[error.lineno - 1]
-    assert error.diagnostic.help == (
-        "Property getters may return a different value on each read. "
-        "Capture the result in a local variable, then narrow that variable.",
-    )
+    assert_checked(source, environment)
+
+
+def assert_checked(source, environment, receiver="box.value"):
+    with analyze_source(source, wrap=False, environment=environment) as analysis:
+        if receiver == "box.box.stored" and environment is not JS_ENVIRONMENT:
+            receiver = "load_field(box.box, stored)"
+        assert f"$require_receiver({receiver}, 'upper')" in analysis.types
 
 
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
 @pytest.mark.parametrize("guard", GUARDS)
 def test_field_through_property_receiver_is_not_stable(environment, guard):
     guard = guard.replace("value", "box.box.stored")
-    with pytest.raises(CompilationError, match="Attribute 'upper' is not defined on every member"):
-        analyze_source(source_for(f"if {guard}:\n    return box.box.stored.upper()\nreturn ''", nested=True),
-                       wrap=False, environment=environment)
+    assert_checked(source_for(f"if {guard}:\n    return box.box.stored.upper()\nreturn ''", nested=True), environment, "box.box.stored")
 
 
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
@@ -85,8 +81,8 @@ def test_field_through_property_receiver_is_not_stable(environment, guard):
 @pytest.mark.parametrize("body", BODIES)
 def test_ordinary_fields_still_narrow(environment, guard, body):
     body = body.replace("GUARD", guard.replace("value", "box.value")).replace("VALUE", "box.value")
-    with analyze_source(source_for(body, property_read=False), wrap=False, environment=environment):
-        pass
+    with analyze_source(source_for(body, property_read=False), wrap=False, environment=environment) as analysis:
+        assert "$require_receiver" not in analysis.types
 
 
 @pytest.mark.parametrize("guard", GUARDS)
@@ -104,8 +100,8 @@ def test_consuming_getter_makes_repeated_read_proofs_unsound_in_python(guard, bo
 @pytest.mark.parametrize("body", BODIES)
 def test_captured_local_can_narrow_in_all_guard_contexts(environment, guard, body):
     body = "value = box.value\n" + body.replace("GUARD", guard).replace("VALUE", "value")
-    with analyze_source(source_for(body, inherited=True), wrap=False, environment=environment):
-        pass
+    with analyze_source(source_for(body, inherited=True), wrap=False, environment=environment) as analysis:
+        assert "$require_receiver" not in analysis.types
 
 
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
@@ -132,8 +128,7 @@ def test_broad_property_never_inherits_positive_or_negative_proof(environment, a
 ])
 def test_literal_property_guards_do_not_establish_later_result_identity(environment, body):
     source = "from typing import Literal\n" + source_for(body).replace("str | None", "Literal['ready'] | None")
-    with pytest.raises(CompilationError, match="Attribute 'upper' is not defined on every member"):
-        analyze_source(source, wrap=False, environment=environment)
+    assert_checked(source, environment)
 
 
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
@@ -142,8 +137,7 @@ def test_even_a_currently_pure_optional_getter_has_no_implicit_stability_promise
     guard = guard.replace("value", "box.value")
     source = source_for(f"if {guard}:\n    return box.value.upper()\nreturn ''")
     source = source.replace("        self.stored = None\n", "")
-    with pytest.raises(CompilationError, match="Attribute 'upper' is not defined on every member"):
-        analyze_source(source, wrap=False, environment=environment)
+    assert_checked(source, environment)
 
 
 def test_captured_property_keeps_declared_union_and_narrows_only_the_local():
@@ -207,8 +201,7 @@ def read(box: Box | Other) -> str:
 def main() -> str:
     return read(Box()) + read(Other())
 '''
-    with pytest.raises(CompilationError, match="Attribute 'upper' is not defined on every member"):
-        analyze_source(source, wrap=False, environment=environment)
+    assert_checked(source, environment)
 
 
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
@@ -216,5 +209,4 @@ def main() -> str:
 def test_capture_after_a_property_guard_is_a_fresh_unproved_value(environment, guard):
     guard = guard.replace("value", "box.value")
     source = source_for(f"if {guard}:\n    value = box.value\n    return value.upper()\nreturn ''")
-    with pytest.raises(CompilationError, match="Attribute 'upper' is not defined on every member"):
-        analyze_source(source, wrap=False, environment=environment)
+    assert_checked(source, environment, "value")

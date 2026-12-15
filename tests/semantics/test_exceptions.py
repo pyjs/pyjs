@@ -8,9 +8,58 @@ from tests.backend_semantics import (
     EXCEPTION_CONTROL_FLOW_CONTRACT,
     EXCEPTION_OBJECT_CONTRACT,
     EXCEPTION_VALUE_IDENTITY_CONTRACT,
+    FIELD_FLOW_CONTRACT,
+    NULLABLE_RECEIVER_CONTRACT,
 )
 
 from .helpers import assert_semantics
+
+
+@pytest.mark.parametrize("contract", [FIELD_FLOW_CONTRACT, NULLABLE_RECEIVER_CONTRACT],
+                         ids=["alias", "optional"])
+def test_field_access(contract):
+    assert_semantics(contract.print_source + "\nmain()\n")
+
+
+def test_inline_template_cannot_reorder_or_duplicate_checked_receiver():
+    assert_semantics(
+        '''\
+        from pyjs import js
+
+        @js
+        class Number:
+            def __init__(self):
+                self.n = 3
+            @js.inline("{other} + {self}.n + {self}.n")
+            def add(self, other: int) -> int:
+                return other + self.n + self.n
+
+        @js
+        class User:
+            def __init__(self, value: Number | None):
+                self.stored = value
+                self.n = 0
+            @property
+            def value(self) -> Number | None:
+                self.n = self.n * 10 + 1
+                return self.stored
+            def arg(self) -> int:
+                self.n = self.n * 10 + 2
+                return self.n
+
+        def main():
+            a = User(Number())
+            print(a.value.add(a.arg()))
+            print(a.n)
+            b = User(None)
+            try:
+                print(b.value.add(b.arg()))
+            except AttributeError:
+                print(b.n)
+
+        main()
+        '''
+    )
 
 
 def test_assertion_truth_and_lazy_evaluation():

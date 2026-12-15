@@ -942,6 +942,7 @@ class Transpiler(_Unparser):
         self.direct_call_target = None
         self.comparison_bindings = {}
         self.awaited_comparisons = {}
+        self.inline_receivers = {}
 
     @contextmanager
     def caught_exception(self, name):
@@ -1093,6 +1094,7 @@ class Transpiler(_Unparser):
         # scope. Nested comparisons still use the caller's allocated locals.
         transpiler.comparison_bindings = self.comparison_bindings
         transpiler.awaited_comparisons = self.awaited_comparisons
+        transpiler.inline_receivers = self.inline_receivers
         transpiler.temporary_index = self.temporary_index
         transpiler.virtual_method_cache = self.virtual_method_cache
         if isinstance(node, (ast.IfExp, ast.JoinedStr, ast.Await)):
@@ -1356,6 +1358,12 @@ class Transpiler(_Unparser):
     def visit_StaticCast(self, node):
         self.traverse(node.value)
 
+    def visit_CheckedReceiver(self, node):
+        self.traverse(node.helper)
+        self.write("(")
+        self.visit_call_arg(node.value)
+        self.write(f", {node.attribute!r})")
+
     def visit_EvaluateOnce(self, node: EvaluateOnce):
         self.write("((")
         self.write(node.parameter)
@@ -1425,7 +1433,7 @@ class Transpiler(_Unparser):
                     if line:
                         self.fill(line)
             else:
-                self.declare_awaited_comparison_locals(node.body)
+                self.declare_expression_locals(node.body)
                 if node.args.kwarg is not None:
                     name = javascript_identifier(node.args.kwarg.arg)
                     rest_name = f"${name}"
@@ -1439,7 +1447,7 @@ class Transpiler(_Unparser):
         if self.exporter is not None and isinstance(func.container, Module):
             self.fill(self.exporter(javascript_identifier(node.name)))
 
-    def declare_awaited_comparison_locals(self, body):
+    def declare_expression_locals(self, body):
         def walk(node):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                 return
@@ -1447,6 +1455,12 @@ class Transpiler(_Unparser):
                 names = [self.temporary_name("compare") for _ in node.temporaries]
                 self.awaited_comparisons[node] = names
                 self.fill("var " + ", ".join(names) + ";")
+            if (isinstance(node, Call) and isinstance(node.func, Attribute)
+                    and isinstance(node.func.value, CheckedReceiver)
+                    and getattr(node.func.obj, "inline_decorator", None)):
+                name = self.temporary_name("receiver")
+                self.inline_receivers[node] = name
+                self.fill(f"var {name};")
             for child in ast.iter_child_nodes(node):
                 walk(child)
 
@@ -1958,8 +1972,14 @@ class Transpiler(_Unparser):
             else:
                 operator_precedence, self_precedence, argument_precedence = operator_rule
             self_ = None
+            checked = None
             if isinstance(node.func, Attribute):
                 self_ = self.isolated_visit(node.func.value, self_precedence)
+                if isinstance(node.func.value, CheckedReceiver):
+                    # An inline template may omit, repeat or reorder {self}.
+                    # Keep awaits and yields inside the caller's activation.
+                    checked = self_
+                    self_ = self.inline_receivers.get(node) or self.temporary_name("receiver")
             elif isinstance(node.func.obj, Class):
                 self_ = node.func.obj._self
             src = decorator_func.rewrite_call(
@@ -2031,7 +2051,13 @@ class Transpiler(_Unparser):
             )
             if result_format is not None and not builtin:
                 src = normalize_numeric_expression(f"({src})", result_format)
-            if operator_precedence is None:
+            if checked is not None:
+                if node in self.inline_receivers:
+                    self.write(f"({self_} = {checked}, {src})")
+                else:
+                    # Lambdas do not have a declaration block of their own.
+                    self.write(f"(({self_}) => ({src}))({checked})")
+            elif operator_precedence is None:
                 self.write(src)
             else:
                 with self.require_parens(operator_precedence, node):

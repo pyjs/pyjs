@@ -36,6 +36,7 @@ from .objects import (
     GenericClass,
     Instance,
     Module,
+    StaticCast,
 )
 from .type_relations import get_type_members
 
@@ -1034,6 +1035,9 @@ class LifetimeInference:
             return result
         if isinstance(value, EvaluateOnce):
             return self.origins(value.body)
+        if isinstance(value, StaticCast):
+            # A successful receiver check or cast still aliases its source.
+            return self.origins(value.value)
         if isinstance(value, ast.Call):
             if (isinstance(value.func, ast.Name) and value.func.id == "super"
                     and isinstance(getattr(value.func, "obj", None), Class)):
