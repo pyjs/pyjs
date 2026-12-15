@@ -4,9 +4,8 @@ import subprocess
 
 import pytest
 
-from pyjs.java import double_to_string
+from pyjs.java import double_to_string, transpile_jvm
 from pyjs.java import json as java_json
-from pyjs.java import transpile_jvm
 from pyjs.java.json import JSONReader, quote
 from tests.java.test_context_managers import assert_text_matches_python
 from tests.java.test_exceptions import assert_compiles_to_android_dex, run_jvm

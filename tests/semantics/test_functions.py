@@ -224,6 +224,26 @@ def test_declaration_function_namespace_resolves_static_members():
     ''')
 
 
+def test_inline_closure_expands_starred_arguments_at_call_time():
+    assert_semantics('''
+        from collections.abc import Callable
+        from pyjs import js
+
+        @js.inline("() => [{_args_joined}].join(',')")
+        def joiner(*words: str) -> Callable[[], str]:
+            return lambda: ",".join(words)
+
+        @js
+        def main():
+            words = ["a", "b"]
+            read = joiner(*words, "c")
+            words.clear()
+            print(read())
+
+        main()
+    ''')
+
+
 def test_shared_callable_inputs():
     from tests.backend_semantics import CALLABLE_INPUT_CONTRACT
     assert_semantics(CALLABLE_INPUT_CONTRACT.print_source + "\nmain()\n")
