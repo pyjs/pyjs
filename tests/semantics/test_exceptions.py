@@ -100,6 +100,50 @@ def test_inline_closure_captures_receiver_and_arguments_per_call(domain):
     ''')
 
 
+def test_inline_captures_evaluate_expansions_before_later_operands():
+    assert_semantics('''
+        from collections.abc import Callable
+        from pyjs import js
+
+        @js
+        class Number:
+            @js.inline("Math.max({_args_joined})")
+            def largest(self, *values: int) -> int:
+                return max(values)
+
+            @js.inline("() => Math.max({_args_joined})")
+            def reader(self, *values: int) -> Callable[[], int]:
+                return lambda: max(values)
+
+        @js
+        def change(values: list[int]) -> int:
+            print("changed")
+            values.clear()
+            return 4
+
+        @js
+        def check(item: Number | None) -> None:
+            values = [2, 9, 3]
+            try:
+                print(item.largest(*values))
+                print(item.largest(1, *values, 14))
+                print(item.largest(*values, change(values)))
+            except AttributeError:
+                print("missing")
+
+        @js
+        def main() -> None:
+            check(Number())
+            check(None)
+            values = [2, 9, 3]
+            read = Number().reader(1, *values, 4)
+            values.clear()
+            print(read())
+
+        main()
+    ''')
+
+
 def test_assertion_truth_and_lazy_evaluation():
     assert_semantics(ASSERT_TRUTH_CONTRACT.print_source + "\nmain()\n")
 

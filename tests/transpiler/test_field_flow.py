@@ -215,8 +215,11 @@ def add(value: Callback) -> int:
     return value + 1
 
 def main(''')
-    with pytest.raises(CompilationError, match="share"):
+    with pytest.raises(CompilationError, match="share") as caught:
         analyze_source(source, wrap=False, environment=JS_ENVIRONMENT)
+    if operation == "items = {callback}":
+        label, = caught.value.diagnostic.secondary
+        assert source[label.span.start:label.span.end] == "callback"
 
 
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
@@ -255,8 +258,9 @@ def test_alias_of_parameter_in_reverse_direction(environment):
 
 
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
-@pytest.mark.parametrize("change", ["", "alias.n = None", "alias.clear()"])
-def test_known_field_initialization_does_not_mask_later_effects(environment, change):
+@pytest.mark.parametrize("setup", ["", "if flag:\n    box = other", "rows = [i for i in range(2)]"])
+@pytest.mark.parametrize("change", ["", "alias.n = None", "alias.clear()", "box = other"])
+def test_known_field_initialization_does_not_mask_later_effects(environment, setup, change):
     source = f'''
 from pyjs import js
 @js
@@ -267,7 +271,8 @@ class Box:
     def clear(self) -> None:
         self.n = None
 
-def main(box: Box) -> int:
+def main(box: Box, other: Box, flag: bool) -> int:
+{indent(setup, "    ")}
     alias = box
     if box.n is None:
         box.n = 4

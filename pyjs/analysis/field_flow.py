@@ -6,6 +6,11 @@ from dataclasses import dataclass
 
 from pyjs import python as python_builtins
 
+from .displays import (
+    DICTIONARY_STACK_ITEMS,
+    dictionary_literal_groups,
+    set_literal_prefix,
+)
 from .effects import EffectSummaries, UnknownEffect, bind, fresh_class
 from .objects import Class, Function, Instance, LiteralClass, LocalScope
 from .type_relations import establishes_narrowing, get_type_members, is_builtin_class
@@ -89,6 +94,11 @@ def scalar_operation(call, *, membership=False):
             and scalar(call.args[1]) and all(map(scalar, call.args[0].elts)))
 
 
+@dataclass(eq=False, slots=True)
+class ImplicitCall:
+    operand: ast.expr
+
+
 @dataclass
 class Region:
     start: int
@@ -125,6 +135,7 @@ class FieldFlow(ast.NodeVisitor):
         self.region = Region(0)
         self.range_counters = set()
         self.truth_tests = {}
+        self.hash_tests = {}
         for statement in func.original_node.body:
             self.visit(statement)
         self.region.stop = len(self.events)
@@ -180,7 +191,7 @@ class FieldFlow(ast.NodeVisitor):
         self.visit(test)
         if isinstance(test, (ast.Compare, ast.BoolOp, ast.UnaryOp)):
             return
-        marker = self.truth_tests[test] = object()
+        marker = self.truth_tests[test] = ImplicitCall(test)
         self.events.append(marker)
 
     def visit_BoolOp(self, node):
@@ -248,14 +259,37 @@ class FieldFlow(ast.NodeVisitor):
         self.bindings.clear()
         self.region = parent
 
+    def hash_key(self, key):
+        # Evaluating a key and inserting it are distinct effects. A callback
+        # at insertion may invalidate a guard before the next operand runs.
+        marker = self.hash_tests[key] = ImplicitCall(key)
+        self.events.append(marker)
+
     def visit_Dict(self, node):
-        for key, value in zip(node.keys, node.values, strict=True):
-            if key is not None:
+        for group in dictionary_literal_groups(node):
+            if group[0][0] is None:
+                self.visit(group[0][1])
+                self.events.append(node)
+                continue
+            for key, value in group:
                 self.visit(key)
-            self.visit(value)
-            if key is None:
-                self.events.append(node)  # Expansion may call an application mapping.
-        self.events.append(node)
+                self.visit(value)
+                if len(group) > DICTIONARY_STACK_ITEMS:
+                    self.hash_key(key)
+            if len(group) <= DICTIONARY_STACK_ITEMS:
+                for key, _ in group:
+                    self.hash_key(key)
+
+    def visit_Set(self, node):
+        first = set_literal_prefix(node.elts)
+        for item in node.elts[:first]:
+            self.visit(item)
+        for item in node.elts[:first]:
+            self.hash_key(item)
+        for item in node.elts[first:]:
+            self.visit(item)
+            if not isinstance(item, ast.Starred):
+                self.hash_key(item)
 
     def visit_For(self, node):
         self.visit(node.iter)
@@ -302,7 +336,7 @@ class FieldFlow(ast.NodeVisitor):
         self.generic_visit(node)
         self.events.append(node)
 
-    visit_Set = visit_Call = visit_Await = visit_Yield = visit_YieldFrom = visit_effect
+    visit_Call = visit_Await = visit_Yield = visit_YieldFrom = visit_effect
     visit_Subscript = visit_BinOp = visit_FormattedValue = visit_Starred = visit_effect
 
     def visit_Compare(self, node):
@@ -413,8 +447,12 @@ class FieldFlow(ast.NodeVisitor):
         while isinstance(node, ast.Attribute):
             fields.append(node.attr)
             node = node.value
-        if isinstance(node, ast.Name) and (origin := self.origin(node)) is not None:
-            return origin, tuple(fields)
+        if isinstance(node, ast.Name):
+            # A loop target or a branch join may have no single origin. The
+            # same local still identifies its fields until preserves() sees
+            # a rebind. Different unknown locals never prove an alias.
+            origin = self.origin(node)
+            return (node.id if origin is None else origin), tuple(fields)
         return None
 
     def guard(self, scope, node, name):
@@ -456,16 +494,13 @@ class FieldFlow(ast.NodeVisitor):
         if isinstance(node, ast.For):
             return  # The iterable determines the iteration effects.
         self.effects.pop(node, None)
-        if node in self.truth_tests:
-            self.effects.pop(self.truth_tests[node], None)
-        if node in self.truth_tests and scalar(result):
-            self.effects[self.truth_tests[node]] = ()
-        if isinstance(node, (ast.Set, ast.Dict)) and isinstance(result, (ast.Set, ast.Dict)):
-            # Inserting a key can invoke application __hash__ and __eq__,
-            # including through a tuple. Values alone are not hashed.
-            if all(map(scalar, result.elts if isinstance(result, ast.Set) else result.keys)):
-                self.effects[node] = ()
-        elif isinstance(node, ast.Attribute):
+        for tests in (self.truth_tests, self.hash_tests):
+            if node in tests:
+                marker = tests[node]
+                self.effects.pop(marker, None)
+                if scalar(result):
+                    self.effects[marker] = ()
+        if isinstance(node, ast.Attribute):
             if not (getattr(result, "property_getters", ()) or getattr(result, "property_setters", ())):
                 if isinstance(node.ctx, ast.Load):
                     self.effects[node] = ()
@@ -565,7 +600,7 @@ class FieldFlow(ast.NodeVisitor):
                     continue
             effect = self.effects.get(event)
             if effect is None:
-                self.invalidated[read] = event
+                self.invalidated[read] = event.operand if isinstance(event, ImplicitCall) else event
                 return False
             if (event in self.stores and (path := self.path(guard)) is not None
                     and self.path(event) == path

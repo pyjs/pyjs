@@ -257,6 +257,11 @@ FIELD_FLOW_CONTRACT = _contract(
             total += third.item.read()
             third.replace()
     count = Counter(None).count() + Counter(3).count() + Counter(1).count()
+    initialized = 0
+    for counter in [Counter(None), Counter(3)]:
+        if counter.n is None:
+            counter.n = 4
+        initialized += counter.n + 1
     ''',
     [
         ("distinct fresh owner and read-only call", "first != 12"),
@@ -265,6 +270,7 @@ FIELD_FLOW_CONTRACT = _contract(
         ("earlier argument replaces the receiver", "together != 23"),
         ("loop back edge reaches the next read", "total != 33"),
         ("compatible field assignments at a join", "count != 13"),
+        ("initialize a field on each loop target", "initialized != 9"),
     ],
 )
 

@@ -1982,8 +1982,16 @@ class Transpiler(_Unparser):
                 self_ = operand(self.isolated_visit(node.func.value, self_precedence), "receiver")
             elif isinstance(node.func.obj, Class):
                 self_ = node.func.obj._self
+            arguments = []
+            for arg in node.args:
+                source = self.isolated_call_arg(arg, argument_precedence)
+                if capture and isinstance(arg, ast.Starred):
+                    # Consume the iterable now, but expand it inside the template.
+                    arguments.append("..." + operand(f"[{source}]"))
+                else:
+                    arguments.append(operand(source))
             src = decorator_func.rewrite_call(
-                [operand(self.isolated_call_arg(arg, argument_precedence)) for arg in node.args],
+                arguments,
                 [
                     arg.obj
                     if isinstance(arg.obj, (GenericClass, Class, UnionType))

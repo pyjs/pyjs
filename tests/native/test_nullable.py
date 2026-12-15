@@ -33,7 +33,14 @@ def test_field_access(optimize, contract):
     assert result.native.returncode == 0, contract.failure(result.native.returncode)
 
 
-@pytest.mark.parametrize("display", ["{key: 1}", "{key}", "{(key,): 1}"])
+@pytest.mark.parametrize("display", [
+    "{key: 1}", "{key}", "{(key,): 1}",
+    "{key: 'x', **{key: alias.text.upper()}}",
+    "{(key,): 'x', **{(key,): alias.text.upper()}}",
+    "{key, *[key if alias.text.upper() == 'HELLO' else key]}",
+    "{" + "key: 'x', " * 15 + "key: alias.text.upper()}",
+    "{" + "key, " * 30 + "key if alias.text.upper() == 'HELLO' else key}",
+], ids=["dict", "set", "tuple", "unpack", "tuple-unpack", "star", "large-dict", "large-set"])
 @pytest.mark.parametrize("optimize", [0, 2])
 def test_key_hash_can_mutate_a_guarded_field(display, optimize):
     LLVM().assert_matches_python(f'''
@@ -57,8 +64,8 @@ def test_key_hash_can_mutate_a_guarded_field(display, optimize):
             alias = box
             key = Key(box)
             if box.text is not None:
-                items = {display}
                 try:
+                    items = {display}
                     alias.text.upper()
                 except AttributeError:
                     return 0
