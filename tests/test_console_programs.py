@@ -887,6 +887,35 @@ def test_browser_ignores_terminal_override_on_a_distinct_exact_receiver(statemen
         compile_source(source.replace(statement, statement.replace("alias", "label")), filename="label.py")
 
 
+@pytest.mark.parametrize("arguments", ["alias, value", "value, alias", "alias, [value]"])
+def test_exact_print_argument_does_not_hide_other_arguments_protocols(arguments):
+    source = dedent(f'''\
+        from pyjs import js
+        @js
+        class Label:
+            def __repr__(self) -> str:
+                return 'ready'
+        @js
+        class Terminal(Label):
+            def __repr__(self) -> str:
+                return input()
+        @js
+        def display(value: Label):
+            label = Label()
+            alias = label
+            label = Terminal()
+            print({arguments})
+        def main():
+            display(Terminal())
+    ''')
+    with pytest.raises(CompilationError, match="input.*terminal") as error:
+        compile_source(source, filename="labels.py")
+    assert "Terminal.__repr__ -> input" in error.value.diagnostic.help[0]
+    with compile_source(source.replace(arguments, "alias, alias"), filename="labels.py") as web:
+        assert "ready" in web.javascript
+        assert "node:fs" not in web.javascript
+
+
 def test_browser_input_reports_reachable_union_protocol_path():
     source = dedent('''\
         from pyjs import js
