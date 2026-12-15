@@ -1759,6 +1759,47 @@ def main(flag: bool) -> float:
     assert execute(tmp_path, source, "0") == "-1"
 
 
+def test_nullable_method_checks_the_receiver_before_arguments(tmp_path):
+    source = """
+class Reader:
+    def read(self, number: int) -> int:
+        return number
+
+def use(reader: Reader | None, divisor: int) -> int:
+    return reader.read(12 // divisor)
+
+def main(present: bool) -> int:
+    if present:
+        return use(Reader(), 3)
+    return use(None, 0)
+"""
+    assert execute(tmp_path, source, "1") == "4"
+    with pytest.raises(subprocess.CalledProcessError) as caught:
+        execute(tmp_path, source, "0")
+    assert "null" in caught.value.stderr.lower()
+
+
+def test_optional_field_after_conditional_initialization(tmp_path):
+    source = """
+class Item:
+    def __init__(self, n: int):
+        self.n = n
+
+class Holder:
+    def __init__(self, item: Item | None):
+        self.item = item
+
+    def read(self, stale: bool) -> int:
+        if self.item is None or stale:
+            self.item = Item(7)
+        return self.item.n
+
+def main() -> int:
+    return Holder(None).read(False) * 10 + Holder(Item(3)).read(False)
+"""
+    assert execute(tmp_path, source) == "73"
+
+
 def test_webassembly_nullable_gc_fields_hold_application_objects(tmp_path):
     result = execute(
         tmp_path,

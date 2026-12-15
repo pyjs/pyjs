@@ -4604,10 +4604,10 @@ REPLACED_RECEIVER_CONTRACTS = {
 
             def reset(self) -> None:
                 self.item = StoredBase()
-        ''') + dedent('''
+        ''') + dedent(f'''
         @js
         def consume(holder: Holder, replace: bool) -> int:
-            item: StoredBase = StoredBase()
+            item: {"StoredBase | None" if name.startswith("nullable_") else "StoredBase"} = StoredBase()
             if isinstance(holder.item, StoredChild):
                 if replace:
                     holder.reset()

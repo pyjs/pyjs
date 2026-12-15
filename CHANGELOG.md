@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- Attribute access on optional receivers raises catchable `AttributeError`
-  at lookup if the receiver is `None`. Stored-field guards account for
-  aliases and intervening calls. Capture a checked value in a local if
-  the field might change before you use it.
+- JavaScript, JVM and LLVM raise catchable `AttributeError` at lookup on a
+  missing optional receiver. WebAssembly traps on a null reference.
+  Stored-field guards account for aliases and intervening calls. Capture
+  a checked value in a local if the field might change before you use it.
 
 - Android gesture handlers can read the system touch-and-hold delay with
   `long_press_timeout()`, invoke a view's native `performLongClick()`, and

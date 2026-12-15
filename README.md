@@ -723,6 +723,8 @@ An assignment evaluates its right-hand side first, as in Python. This
 rule does not allow passing `None` to a function expecting `T`. Other
 union members must all support the operation. PyJS retains overrides
 for possible receiver types unless it can prove the exact implementation.
+Direct WebAssembly supports the lookup check on nullable references, but
+traps on a missing receiver because it has no Python exception handlers.
 
 ### Operator overloading
 

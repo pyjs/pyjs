@@ -303,6 +303,7 @@ def main() -> int:
     values = cast(JVMArray[i32], holder.values)
     assert values[0] == 7
     holder.fill(False)
+    assert holder.values is not None
     assert len(holder.values) == 3
     return 0
 '''
