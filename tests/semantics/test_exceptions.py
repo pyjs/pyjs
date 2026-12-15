@@ -62,6 +62,44 @@ def test_inline_template_cannot_reorder_or_duplicate_checked_receiver():
     )
 
 
+@pytest.mark.parametrize("domain", ["Number", "Number | None"])
+def test_inline_closure_captures_receiver_and_arguments_per_call(domain):
+    assert_semantics(f'''
+        import asyncio
+        from collections.abc import Callable
+        from pyjs import js
+
+        @js
+        async def offset(n: int) -> int:
+            print("offset", n)
+            return n
+
+        @js
+        class Number:
+            def __init__(self, n: int):
+                self.n = n
+
+            @js.inline("() => {{self}}.n")
+            def reader(self) -> Callable[[], int]:
+                return lambda: self.n
+
+            @js.inline("() => {{self}}.n + {{extra}}")
+            def adjusted(self, extra: int) -> Callable[[], int]:
+                return lambda: self.n + extra
+
+        @js
+        async def main() -> None:
+            items: list[{domain}] = [Number(1), Number(2)]
+            readers: list[Callable[[], int]] = []
+            for item in items:
+                readers.append(item.reader())
+                readers.append(item.adjusted(await offset(10)))
+            print(readers[0](), readers[1](), readers[2](), readers[3]())
+
+        asyncio.run(main())
+    ''')
+
+
 def test_assertion_truth_and_lazy_evaluation():
     assert_semantics(ASSERT_TRUTH_CONTRACT.print_source + "\nmain()\n")
 

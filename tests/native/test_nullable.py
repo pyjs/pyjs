@@ -33,6 +33,41 @@ def test_field_access(optimize, contract):
     assert result.native.returncode == 0, contract.failure(result.native.returncode)
 
 
+@pytest.mark.parametrize("display", ["{key: 1}", "{key}", "{(key,): 1}"])
+@pytest.mark.parametrize("optimize", [0, 2])
+def test_key_hash_can_mutate_a_guarded_field(display, optimize):
+    LLVM().assert_matches_python(f'''
+        class Box:
+            def __init__(self, text: str | None):
+                self.text = text
+
+        class Key:
+            def __init__(self, box: Box):
+                self.box = box
+
+            def __hash__(self) -> int:
+                self.box.text = None
+                return 1
+
+            def __eq__(self, other: 'Key') -> bool:
+                return self is other
+
+        def main() -> int:
+            box = Box("hello")
+            alias = box
+            key = Key(box)
+            if box.text is not None:
+                items = {display}
+                try:
+                    alias.text.upper()
+                except AttributeError:
+                    return 0
+                except TypeError:
+                    return 2
+            return 1
+    ''', optimize=optimize, sanitizers=("address", "undefined"))
+
+
 @pytest.mark.parametrize("optimize", [0, 2])
 def test_optional_dependency_preparation_ignores_class_receivers(optimize):
     LLVM().assert_matches_python('''

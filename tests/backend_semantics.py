@@ -214,6 +214,18 @@ FIELD_FLOW_CONTRACT = _contract(
     @js
     def combine(left: int, right: int) -> int:
         return left + right
+
+    @js
+    class Counter:
+        def __init__(self, n: int | None):
+            self.n = n
+
+        def count(self) -> int:
+            if self.n is None:
+                self.n = 4
+            if self.n == 3:
+                self.n = 5
+            return self.n + 1
     ''',
     "field_flow",
     '''
@@ -244,6 +256,7 @@ FIELD_FLOW_CONTRACT = _contract(
         for index in range(2):
             total += third.item.read()
             third.replace()
+    count = Counter(None).count() + Counter(3).count() + Counter(1).count()
     ''',
     [
         ("distinct fresh owner and read-only call", "first != 12"),
@@ -251,6 +264,7 @@ FIELD_FLOW_CONTRACT = _contract(
         ("alias chain writes the original field", "replaced != 22"),
         ("earlier argument replaces the receiver", "together != 23"),
         ("loop back edge reaches the next read", "total != 33"),
+        ("compatible field assignments at a join", "count != 13"),
     ],
 )
 

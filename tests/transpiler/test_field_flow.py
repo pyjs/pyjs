@@ -31,6 +31,7 @@ class Box:
     def __init__(self):
         self.item: Draft | Published = Published()
         self.count = 0
+        self.entries: list[int] = [1, 2]
 
     def replace(self) -> None:
         self.item = Draft()
@@ -46,6 +47,10 @@ class Box:
     def __bool__(self) -> bool:
         self.replace()
         return True
+
+@js
+def increment(value: int) -> int:
+    return value + 1
 
 @js
 def replace(box: Box) -> None:
@@ -92,6 +97,7 @@ def guarded(body, *, args="", setup="box = Box()\nother = Box()"):
     "relay(other, box)",
     "alias = box\nother = alias\nrelay(box, other)",
     "alias = other\nif box.count:\n    alias = box\nedit(alias)",
+    "alias = box\nif isinstance(box.item, Published):\n    alias.replace()",
     "ignored = box.change",
     "if box:\n    pass",
     "try:\n    box.replace()\nfinally:\n    pass",
@@ -110,6 +116,17 @@ def test_uncertain_read_requires_common_member(environment, body):
     "other.replace()",
     "alias = other\nalias.replace()",
     "box.count = 3",
+    "a = {box.count: 1}\nb = {'key'}",
+    "n = len(box.entries)",
+    "box.entries.append(3)",
+    "box.entries.extend([3])",
+    "n = box.entries.pop()",
+    "n = box.entries[0]",
+    "lookup = {1: 2}\nn = lookup[1]",
+    "if len(box.entries) > 0:\n    return box.item.share()",
+    "n = increment(box.count)",
+    "print('debug')",
+    "s = str(box.count)",
     "a = box.observe()",
     "a = observe(box)",
     "replace(other)",
@@ -125,10 +142,69 @@ def test_known_effects_preserve_field(environment, body):
         assert "share" in analysis.types
 
 
+@pytest.mark.parametrize("use", ["box.item.share()", "use(box.item)"])
+def test_invalidated_field_reports_the_intervening_call(use):
+    source = guarded("box.replace()\nreturn " + use)
+    source = source.replace("def main(", "@js\ndef use(item: Published) -> int:\n    return 1\n\ndef main(")
+    with pytest.raises(CompilationError) as caught:
+        analyze_source(source, wrap=False)
+    diagnostic = caught.value.diagnostic
+    assert "local" in diagnostic.help[0]
+    label, = diagnostic.secondary
+    assert source[label.span.start:label.span.end] == "box.replace()"
+
+
+@pytest.mark.parametrize("operation", [
+    "callback.append(3)", "n = len(callback)", "n = callback[0]",
+    "print(callback)", "s = str(callback)", "n = add(callback)",
+    "items = {callback}", "items = {(callback,): 2}",
+    "box.entries.append(callback[0])",
+])
+def test_builtin_names_and_protocols_do_not_hide_application_calls(operation):
+    source = guarded(operation + "\nreturn box.item.share()", setup="box = Box()\ncallback = Callback(box)")
+    source = source.replace("def main(", '''
+@js
+class Callback:
+    def __init__(self, owner: Box):
+        self.owner = owner
+
+    def append(self, value: int) -> None:
+        self.owner.replace()
+
+    def __len__(self) -> int:
+        self.owner.replace()
+        return 1
+
+    def __getitem__(self, index: int) -> int:
+        self.owner.replace()
+        return 1
+
+    def __str__(self) -> str:
+        self.owner.replace()
+        return "x"
+
+    def __add__(self, value: int) -> int:
+        self.owner.replace()
+        return value
+
+    def __hash__(self) -> int:
+        self.owner.replace()
+        return 1
+
+@js
+def add(value: Callback) -> int:
+    return value + 1
+
+def main(''')
+    with pytest.raises(CompilationError, match="share"):
+        analyze_source(source, wrap=False, environment=JS_ENVIRONMENT)
+
+
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
 @pytest.mark.parametrize("before, after", [
     ("alias = box", ""),
     ("", "alias = box"),
+    ("", "alias = box\nif isinstance(box.item, Published):\n    pass"),
     ("alias = identity(box)", ""),
     ("alias = other", "alias = relay(box, other)"),
     ("alias = other\nalias = box", "edit(other)"),
@@ -157,6 +233,36 @@ def test_alias_of_parameter_in_reverse_direction(environment):
     source = guarded("return owner.item.share()", args="owner: Box", setup="box = owner")
     with analyze_source(source, wrap=False, environment=environment) as analysis:
         assert "share" in analysis.types
+
+
+@pytest.mark.parametrize("environment", ENVIRONMENTS)
+@pytest.mark.parametrize("change", ["", "alias.n = None", "alias.clear()"])
+def test_known_field_initialization_does_not_mask_later_effects(environment, change):
+    source = f'''
+from pyjs import js
+@js
+class Box:
+    def __init__(self, n: int | None):
+        self.n = n
+
+    def clear(self) -> None:
+        self.n = None
+
+def main(box: Box) -> int:
+    alias = box
+    if box.n is None:
+        box.n = 4
+    if box.n == 3:
+        box.n = 5
+    {change}
+    return box.n + 1
+'''
+    if change:
+        with pytest.raises(CompilationError, match=r"\+"):
+            analyze_source(source, wrap=False, environment=environment)
+    else:
+        with analyze_source(source, wrap=False, environment=environment) as analysis:
+            assert "n" in analysis.types
 
 
 @pytest.mark.parametrize("helper, operation", [
@@ -290,8 +396,7 @@ def test_optional_inline_lookup_checks_before_call():
         import { require_receiver as $require_receiver } from './pyjs.python.js';
 
         export function main(text) {
-            var $receiver0;
-            return ($receiver0 = $require_receiver(text, 'upper'), $receiver0.toUpperCase());
+            return (($receiver0) => ($receiver0.toUpperCase()))($require_receiver(text, 'upper'));
         }
     ''')
 

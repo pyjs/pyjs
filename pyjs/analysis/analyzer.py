@@ -67,12 +67,12 @@ from .type_relations import (
     contains_json_object_schema,
     contains_type_variable,
     contextual_collection_type,
+    establishes_narrowing,
     generated_method,
     get_type_members,
     inherited_sequence_slot,
     is_builtin_class,
     is_isinstance_match,
-    is_numeric_promotion,
     is_return_type_compatible,
     is_strict_runtime_subclass,
     is_subclass,
@@ -2596,6 +2596,20 @@ class InferenceVisitor(ast.NodeVisitor):
                 help="Read declared fields, or compute this value in Python before the native call.",
             )
 
+    def check_invalidated_field(self, field, node, code, message):
+        flow = self.func.field_flow
+        event = flow.invalidated.get(field) if flow is not None else None
+        if isinstance(event, ast.AST) and self.func.source_fragment is not None:
+            self.fail(
+                node, code, message,
+                secondary=(Label(self.func.source_fragment.span(event),
+                                 "this operation may change the guarded field"),),
+                help=(
+                    "Check the field again after this operation, or capture its original "
+                    "value in a local variable before narrowing it."
+                ),
+            )
+
     def resolve_union_attribute(
         self,
         node: ast.Attribute,
@@ -2631,6 +2645,7 @@ class InferenceVisitor(ast.NodeVisitor):
 
         union_name = value_type.to_annotation_str(" | ")
         if missing:
+            message = f"Attribute {node.attr!r} is not defined on every member of {union_name}"
             help_text = (
                 f"Missing from {', '.join(missing)}. Narrow the value with "
                 f"isinstance() before accessing {node.attr!r}."
@@ -2640,12 +2655,9 @@ class InferenceVisitor(ast.NodeVisitor):
                     "Property getters may return a different value on each read. "
                     "Capture the result in a local variable, then narrow that variable."
                 )
-            self.fail(
-                node,
-                DiagnosticCode.UNDEFINED_ATTRIBUTE,
-                f"Attribute {node.attr!r} is not defined on every member of {union_name}",
-                help=help_text,
-            )
+            else:
+                self.check_invalidated_field(node.value, node, DiagnosticCode.UNDEFINED_ATTRIBUTE, message)
+            self.fail(node, DiagnosticCode.UNDEFINED_ATTRIBUTE, message, help=help_text)
         if incompatible or (fields and methods):
             self.fail(
                 node,
@@ -2758,7 +2770,7 @@ class InferenceVisitor(ast.NodeVisitor):
                     self.func.field_flow = FieldFlow(self.func)
                     self.func.field_flow.record(value_node, original)
                 value.field_guard = value_node
-                self.func.field_flow.guard(value_node, value_name)
+                self.func.field_flow.guard(narrowed.scope, value_node, value_name)
             representation = narrowed_representation(
                 analyzed_value_type(original),
                 analyzed_representation(original),
@@ -3333,10 +3345,12 @@ class InferenceVisitor(ast.NodeVisitor):
         callable_name = f"{owner}.{function.name}" if owner else function.name
         expected = describe_type(expected_type)
         actual = describe_type(actual_type)
+        message = f"Argument {parameter!r} to {callable_name} expects {expected}, got {actual}"
+        self.check_invalidated_field(source, source, DiagnosticCode.INCOMPATIBLE_ARGUMENT, message)
         self.fail(
             source,
             DiagnosticCode.INCOMPATIBLE_ARGUMENT,
-            f"Argument {parameter!r} to {callable_name} expects {expected}, got {actual}",
+            message,
             help=f"Pass a value compatible with {expected}.",
         )
 
@@ -4019,18 +4033,7 @@ class InferenceVisitor(ast.NodeVisitor):
                 # An assignment through a call does not prove that a later
                 # call returns the same receiver. Existing condition proofs
                 # with no assignment retain their ordinary narrowing rules.
-                initialized = not repeated_call and all(any(
-                    is_return_type_compatible(member, actual)
-                    and not is_numeric_promotion(actual, member)
-                    and not (is_builtin_class(actual, "bool") and is_builtin_class(member, "int"))
-                    for member in get_type_members(expected)
-                ) for actual in get_type_members(assigned[-1]))
-                # object includes None, even without an explicit union member.
-                # Neither it nor NoneType can establish a presence proof.
-                if (any(member.container.scope.is_builtins and member.name in {"NoneType", "object"}
-                        for member in get_type_members(assigned[-1]))
-                        and not any(member is BUILTINS.search("NoneType") for member in get_type_members(expected))):
-                    initialized = False
+                initialized = not repeated_call and establishes_narrowing(assigned[-1], expected)
             elif any(target_name == (name := ast.unparse(node)) or target_name.startswith(name + ".")
                      for node in InferenceVisitor.written_targets([statement])):
                 initialized = False
@@ -4541,6 +4544,8 @@ class InferenceVisitor(ast.NodeVisitor):
                     raise
             if value is not None:
                 value_type = self.apply_literal_type(value, target.obj.cls) or value_type
+            if self.func.field_flow is not None and not target.property_setters:
+                self.func.field_flow.stores[source_target] = value_type
             receiver = analyzed_value_object(target.value)
             if (
                 isinstance(receiver, Instance)
@@ -5905,6 +5910,10 @@ class InferenceVisitor(ast.NodeVisitor):
                     self.fail_portable_float_operation(node, operation)
                 cls = value_obj.cls if isinstance(value_obj, Instance) else value_obj
                 self.check_opaque_library_attribute(node, cls)
+                self.check_invalidated_field(
+                    node.value, node, DiagnosticCode.UNDEFINED_ATTRIBUTE,
+                    f"Attribute {node.attr!r} is not defined on {cls.name!r}",
+                )
                 can_define = isinstance(value_obj, Instance) and not (
                     cls.container.scope.is_builtins
                     or is_native_for(

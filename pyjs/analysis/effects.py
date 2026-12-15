@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pyjs.decorators import is_declaration, is_native_for
 
 from .objects import Class, Function, Instance
+from .type_relations import is_builtin_class
 
 
 def fresh_class(cls):
@@ -101,6 +102,25 @@ class EffectSummaries:
                 raise UnknownEffect
             return position
 
+        def numeric(node):
+            nonlocal budget
+            budget -= 1
+            if budget < 0:
+                raise UnknownEffect
+            if isinstance(node, ast.Constant):
+                return type(node.value) in (int, float, bool)
+            if isinstance(node, ast.Name):
+                index = locals_.get(node.id)
+                if index is None or index >= len(function.params):
+                    return False
+                cls = getattr(function.params[index].annotation, "obj", None)
+                return any(is_builtin_class(cls, kind) for kind in ("int", "float", "bool"))
+            if isinstance(node, ast.BinOp):
+                return numeric(node.left) and numeric(node.right)
+            if isinstance(node, ast.Compare):
+                return numeric(node.left) and all(map(numeric, node.comparators))
+            return False
+
         def expression(node):
             nonlocal budget
             budget -= 1
@@ -109,6 +129,8 @@ class EffectSummaries:
             if isinstance(node, ast.Name) and node.id in locals_:
                 return locals_[node.id]
             if node is None or isinstance(node, ast.Constant):
+                return None
+            if isinstance(node, (ast.BinOp, ast.Compare)) and numeric(node):
                 return None
             if isinstance(node, ast.Attribute):
                 field(node)

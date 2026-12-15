@@ -314,6 +314,22 @@ def is_numeric_promotion(actual, expected):
             and expected.container.scope.is_builtins and actual.container.scope.is_builtins)
 
 
+def establishes_narrowing(actual, expected):
+    """Assignment compatibility alone does not prove a runtime kind or presence."""
+    members = get_type_members(expected)
+    for value in get_type_members(actual):
+        if (is_builtin_class(value, "object") or is_builtin_class(value, "NoneType")) and not any(
+            is_builtin_class(member, "NoneType") for member in members
+        ):
+            return False
+        if not any(is_return_type_compatible(member, value)
+                   and not is_numeric_promotion(value, member)
+                   and not (is_builtin_class(value, "bool") and is_builtin_class(member, "int"))
+                   for member in members):
+            return False
+    return True
+
+
 def is_isinstance_match(actual, expected):
     if is_numeric_promotion(actual, expected):
         return False

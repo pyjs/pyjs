@@ -708,6 +708,10 @@ This also applies to fields reached through a property, such as
 For ordinary stored fields, PyJS tracks simple aliases, distinct fresh
 instances and writes through small helper functions. If an intervening
 operation might change the field, the next read uses its declared type.
+For example, appending to a built-in list preserves the check, but building
+a dictionary with a custom key can invoke `__hash__` or `__eq__`. The
+analyzer also falls back to the declared type when a helper is too complex
+to analyze or the intervening code exceeds its tracking budget.
 Capture the value in a local to keep using the original across a mutation:
 
 ```python

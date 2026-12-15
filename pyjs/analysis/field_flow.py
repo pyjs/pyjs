@@ -4,17 +4,22 @@ import ast
 from collections import Counter
 from dataclasses import dataclass
 
+from pyjs import python as python_builtins
+
 from .effects import EffectSummaries, UnknownEffect, bind, fresh_class
-from .objects import Class, Function, Instance, LiteralClass
-from .type_relations import get_type_members, is_builtin_class
+from .objects import Class, Function, Instance, LiteralClass, LocalScope
+from .type_relations import establishes_narrowing, get_type_members, is_builtin_class
 from .value_representation import analyzed_value_object
 
 
-def scalar(value):
+def value_class(value):
     if not hasattr(value, "obj"):
-        return False
+        return None
     obj = analyzed_value_object(value)
-    cls = obj.cls if isinstance(obj, Instance) else obj
+    return obj.cls if isinstance(obj, Instance) else obj
+
+
+def scalar_class(cls):
     return all(
         isinstance(member, LiteralClass) or (
             isinstance(member, Class) and member.container.scope.is_builtins
@@ -22,6 +27,54 @@ def scalar(value):
         )
         for member in get_type_members(cls)
     )
+
+
+def scalar(value):
+    return scalar_class(value_class(value))
+
+
+def builtin_operation(call):
+    """These operations cannot reach an application protocol on these inputs."""
+    func = getattr(call.func, "obj", None)
+    args = call.args
+    if is_builtin_class(func, "str"):
+        return not call.keywords and all(map(scalar, args))
+    if not isinstance(func, Function):
+        return False
+    if func.is_method:
+        if not isinstance(call.func, ast.Attribute):
+            return False
+        receiver = value_class(call.func.value)
+        method = func.name
+    elif func.py_func in (python_builtins.get_list_item, python_builtins.get_tuple_item,
+                          python_builtins.get_string_item, python_builtins.get_dict_item,
+                          python_builtins.pop_list_item):
+        receiver = value_class(args[0])
+        method = "__getitem__"
+        args = args[1:]
+    elif func.container.scope.is_builtins and func.name == "len" and len(args) == 1:
+        receiver = value_class(args[0])
+        method = "__len__"
+    else:
+        return (func.container.scope.is_builtins and func.name == "print"
+                and all(map(scalar, args)) and all(scalar(kw.value) for kw in call.keywords))
+    if call.keywords:
+        return False
+    if method == "__len__":
+        return any(is_builtin_class(receiver, kind) for kind in ("str", "list", "tuple", "dict", "set"))
+    if is_builtin_class(receiver, "list"):
+        if method in {"append", "clear", "copy", "reverse"}:
+            return True
+        if method == "extend":
+            return len(args) == 1 and any(is_builtin_class(value_class(args[0]), kind)
+                                          for kind in ("list", "tuple", "str"))
+        if method == "pop":
+            return all(map(scalar, args))
+    if method == "__getitem__" and all(map(scalar, args)):
+        if is_builtin_class(receiver, "dict"):
+            return scalar_class(receiver.generic_types["K"])
+        return any(is_builtin_class(receiver, kind) for kind in ("list", "str", "tuple"))
+    return False
 
 
 def scalar_operation(call, *, membership=False):
@@ -64,6 +117,8 @@ class FieldFlow(ast.NodeVisitor):
         self.bindings = {arg.arg: arg for arg in ast.iter_child_nodes(func.original_node.args)
                          if isinstance(arg, ast.arg)}
         self.guards = {}
+        self.stores = {}
+        self.invalidated = {}
         self.branches = {}
         self.iterations = {}
         self.updates = {}
@@ -200,6 +255,7 @@ class FieldFlow(ast.NodeVisitor):
             self.visit(value)
             if key is None:
                 self.events.append(node)  # Expansion may call an application mapping.
+        self.events.append(node)
 
     def visit_For(self, node):
         self.visit(node.iter)
@@ -246,7 +302,7 @@ class FieldFlow(ast.NodeVisitor):
         self.generic_visit(node)
         self.events.append(node)
 
-    visit_Call = visit_Await = visit_Yield = visit_YieldFrom = visit_effect
+    visit_Set = visit_Call = visit_Await = visit_Yield = visit_YieldFrom = visit_effect
     visit_Subscript = visit_BinOp = visit_FormattedValue = visit_Starred = visit_effect
 
     def visit_Compare(self, node):
@@ -361,11 +417,12 @@ class FieldFlow(ast.NodeVisitor):
             return origin, tuple(fields)
         return None
 
-    def guard(self, node, name):
+    def guard(self, scope, node, name):
         if (path := self.path(node)) is not None:
-            self.guards.setdefault(path, {})[name] = node
+            self.guards[scope] = path, name, node
 
     def lookup(self, scope, node):
+        self.invalidated.pop(node, None)
         name = ast.unparse(node)
         try:
             attr = scope.lookup(name)
@@ -377,7 +434,14 @@ class FieldFlow(ast.NodeVisitor):
             if self.preserves(attr.field_guard, node, attr.cls):
                 return attr
         if self.guards and isinstance(node.ctx, ast.Load):
-            for alias, guard in self.guards.get(self.path(node), {}).items():
+            path = self.path(node)
+            current = scope
+            while isinstance(current, LocalScope):
+                proof = self.guards.get(current)
+                current = current.parent
+                if proof is None or proof[0] != path:
+                    continue
+                _, alias, guard = proof
                 if alias == name:
                     continue
                 try:
@@ -396,7 +460,12 @@ class FieldFlow(ast.NodeVisitor):
             self.effects.pop(self.truth_tests[node], None)
         if node in self.truth_tests and scalar(result):
             self.effects[self.truth_tests[node]] = ()
-        if isinstance(node, ast.Attribute):
+        if isinstance(node, (ast.Set, ast.Dict)) and isinstance(result, (ast.Set, ast.Dict)):
+            # Inserting a key can invoke application __hash__ and __eq__,
+            # including through a tuple. Values alone are not hashed.
+            if all(map(scalar, result.elts if isinstance(result, ast.Set) else result.keys)):
+                self.effects[node] = ()
+        elif isinstance(node, ast.Attribute):
             if not (getattr(result, "property_getters", ()) or getattr(result, "property_setters", ())):
                 if isinstance(node.ctx, ast.Load):
                     self.effects[node] = ()
@@ -418,9 +487,10 @@ class FieldFlow(ast.NodeVisitor):
                     self.effects[loop] = ()
                     if isinstance(loop.target, ast.Name) and self.writes[loop.target.id] == 1:
                         self.range_counters.add(loop.target.id)
-            elif isinstance(func, Function) and func.is_method and scalar_operation(result):
+            elif (isinstance(func, Function) and func.is_method and scalar_operation(result)
+                  or builtin_operation(result)):
                 self.effects[node] = ()
-            elif isinstance(func, Function):
+            elif isinstance(func, Function) and (func.is_method or not func.container.scope.is_builtins):
                 self.record_call(node, func, result)
         elif isinstance(node, ast.FormattedValue) and isinstance(result, ast.FormattedValue):
             if scalar_operation(result.value):
@@ -428,7 +498,8 @@ class FieldFlow(ast.NodeVisitor):
         elif isinstance(node, (ast.BinOp, ast.AugAssign, ast.Compare, ast.UnaryOp, ast.Subscript)):
             if isinstance(node, ast.AugAssign) and isinstance(result, list) and result:
                 result = getattr(result[-1], "value", None)
-            if scalar_operation(result, membership=isinstance(node, ast.Compare)):
+            if (scalar_operation(result, membership=isinstance(node, ast.Compare))
+                    or isinstance(node, ast.Subscript) and isinstance(result, ast.Call) and builtin_operation(result)):
                 if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Attribute):
                     if node.target in self.effects:
                         self.effects[node] = ((None, node.target.attr),)
@@ -494,12 +565,18 @@ class FieldFlow(ast.NodeVisitor):
                     continue
             effect = self.effects.get(event)
             if effect is None:
+                self.invalidated[read] = event
                 return False
+            if (event in self.stores and (path := self.path(guard)) is not None
+                    and self.path(event) == path
+                    and establishes_narrowing(self.stores[event], narrowed)):
+                continue
             for writer, field in effect:
                 if field not in fields:
                     continue
                 owner = self.origin(root)
                 if (len(fields) != 1 or owner is writer or self.exact_class(owner) is None
                         or self.exact_class(writer) is None):
+                    self.invalidated[read] = event
                     return False
         return True
