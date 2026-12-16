@@ -54,6 +54,31 @@ def test_comprehension_shadowing_and_forward_reads_do_not_share_unrelated_target
     ''')
 
 
+def test_forward_lookup_respects_intervening_guards_and_local_targets():
+    assert_semantics('''
+        values: list[int | str] = ["a", 1]
+        print([later for i in [0, 1] if i == 0 or later == "A"
+               for x in values if isinstance(x, str)
+               for y in [x.upper()] for later in [y]])
+        print([later for i in [0, 1] if i == 0 or later == "A"
+               for x in values for j in [0] if isinstance(x, str)
+               for later in [x.upper()]])
+        print([later for i, x in enumerate(values) if i == 0 or later == "A"
+               if isinstance(x, str) for later in [x.upper()]])
+        print([later for i, x in enumerate(values)
+               if (i == 0 or later == "A") and isinstance(x, str) for later in [x.upper()]])
+        print([later for i in [0, 1] if i == 0 or later == "A"
+               for x in values if isinstance(x, str) if i == 0 or later != "B"
+               for later in [x.upper()]])
+        print([later for i in [0, 1] if i == 0 or later == "A"
+               for y in (["b"] if i == 0 or later == "A" else [])
+               for later in [y for y in ["A"]]])
+        print([later for i in [0, 1] if i == 0 or later == "A"
+               for y in (["b"] if i == 0 or later == "A" else [])
+               for later in (y for y in ["A"])])
+    ''')
+
+
 def test_forward_capture_uses_the_assignment_preceding_its_source():
     assert_semantics('''
         from typing import Callable

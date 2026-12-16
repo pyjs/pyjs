@@ -2531,6 +2531,36 @@ class LambdaScope(LocalScope):
     pass
 
 
+def expression_reads(node, bound=frozenset()):
+    """Names resolved outside the expression's own lexical scopes."""
+    if isinstance(node, ast.Name):
+        if isinstance(node.ctx, ast.Load) and node.id not in bound:
+            yield node.id
+        return
+    if isinstance(node, ast.Lambda):
+        yield from expression_reads(node.args, bound)
+        parameters = {arg.arg for arg in ast.iter_child_nodes(node.args) if isinstance(arg, ast.arg)}
+        yield from expression_reads(node.body, bound | parameters)
+        return
+    if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+        yield from expression_reads(node.generators[0].iter, bound)
+        local = bound | {part.id for clause in node.generators for part in ast.walk(clause.target)
+                         if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Store)}
+        for index, clause in enumerate(node.generators):
+            if index:
+                yield from expression_reads(clause.iter, local)
+            for test in clause.ifs:
+                yield from expression_reads(test, local)
+        if isinstance(node, ast.DictComp):
+            yield from expression_reads(node.key, local)
+            yield from expression_reads(node.value, local)
+        else:
+            yield from expression_reads(node.elt, local)
+        return
+    for child in ast.iter_child_nodes(node):
+        yield from expression_reads(child, bound)
+
+
 class ComprehensionLoopScope(LocalScope):
     def __init__(self, parent, comprehension):
         super().__init__(parent)
@@ -6241,7 +6271,10 @@ class InferenceVisitor(ast.NodeVisitor):
             return binding
         _, expression = self.deferred
         scope = declaration.scope
-        while type(scope) is LocalScope:
+        # Flow scopes, including loop entries, do not own captured cells.
+        while isinstance(scope, LocalScope) and not isinstance(
+            scope, (FunctionScope, LambdaScope, ComprehensionScope)
+        ):
             scope = scope.parent
         if isinstance(scope, LambdaScope):
             # A parameter is local to this invocation; an enclosing function's
@@ -15375,13 +15408,24 @@ class InferenceVisitor(ast.NodeVisitor):
             self.bind_comprehension_target(reader, node.generators[index].target,
                                            protocol.item_type, protocol.item_representation)
 
+        def enter(reader, index, protocol):
+            if index and isinstance(node, ast.GeneratorExp):
+                # The source runs under the previous filter, but this loop
+                # can resume after yielding without testing that filter again.
+                reader.deferred = reader.scope, node
+            if protocol is None:
+                return reader.comprehension_loop_entry(comprehension_scope, carried[index] | writes[index])
+            reader = reader.comprehension_loop_entry(comprehension_scope, carried[index])
+            reader = reader.invalidate_written_narrowings([node.generators[index].target])
+            bind(reader, index, protocol)
+            return reader
+
         def prerequisites(later):
             # A forward declaration needs only the writes feeding its
             # iterable. This is a work filter; lexical lookup below decides
             # whether any of those names actually refer to shared cells.
             def reads(index):
-                return {part.id for part in ast.walk(node.generators[index].iter)
-                        if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Load)}
+                return set(expression_reads(node.generators[index].iter))
 
             needed = reads(later)
             steps = set()
@@ -15392,29 +15436,35 @@ class InferenceVisitor(ast.NodeVisitor):
                     needed.update(reads(step))
             return steps
 
+        def guarded(reader, test, unavailable):
+            # Each conjunct is true before the next iterable runs. Skip
+            # proofs requiring a target we are still trying to infer.
+            if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+                for value in test.values:
+                    reader = guarded(reader, value, unavailable)
+                return reader
+            if unavailable.isdisjoint(expression_reads(test)):
+                return reader.narrow_for_condition(test, True)
+            return reader
+
         def resolve(name):
             if name in targets:
                 later = targets[name]
                 # Infer a forward declaration only. The actual source must
                 # be analyzed in its own clause, after any intervening loops.
-                reader = visitor
-                if later > entered + 1:
-                    reader = visitor.child_visitor(LocalScope(visitor.scope))
-                    if isinstance(node, ast.GeneratorExp):
-                        reader.deferred = visitor.scope, node
-                    # Infer through intervening writes in an isolated scope.
-                    # The iterable containing this read may still be in
-                    # progress. Only its existing storage is known then.
-                    steps = prerequisites(later)
-                    for step in range(entered + 1, later):
-                        if step not in steps:
-                            reader = reader.comprehension_loop_entry(comprehension_scope,
-                                                                     carried[step] | writes[step])
-                            continue
-                        _, intermediate = source(step, reader)
-                        reader = reader.comprehension_loop_entry(comprehension_scope, carried[step])
-                        reader = reader.invalidate_written_narrowings([node.generators[step].target])
-                        bind(reader, step, intermediate)
+                reader = visitor.child_visitor(LocalScope(visitor.scope))
+                unavailable = {root for root, first in targets.items() if first > entered}
+                steps = prerequisites(later)
+                for step in range(entered, later):
+                    if step > entered:
+                        intermediate = source(step, reader)[1] if step in steps else None
+                        reader = enter(reader, step, intermediate)
+                        if intermediate is None:
+                            unavailable.update(writes[step])
+                        else:
+                            unavailable.difference_update(writes[step])
+                    for test in node.generators[step].ifs:
+                        reader = guarded(reader, test, unavailable)
                 _, protocol = source(later, reader)
                 comprehension_scope.shared.add(name)
                 # Unpacking must not install siblings before the real write.
@@ -15430,15 +15480,7 @@ class InferenceVisitor(ast.NodeVisitor):
         generators = []
         for index, generator_node in enumerate(node.generators):
             iter_node, protocol = source(index, visitor)
-            if index and isinstance(node, ast.GeneratorExp):
-                # The source runs under the previous filter, but this loop
-                # can resume after yielding without testing that filter again.
-                visitor.deferred = visitor.scope, node
-            # The source still uses the previous target's proofs. Assigning the
-            # next item then invalidates both that name and its field proofs.
-            visitor = visitor.comprehension_loop_entry(comprehension_scope, carried[index])
-            visitor = visitor.invalidate_written_narrowings([generator_node.target])
-            bind(visitor, index, protocol)
+            visitor = enter(visitor, index, protocol)
             target = visitor.visit(generator_node.target)
             entered = index
             conditions = []

@@ -1194,6 +1194,55 @@ def test_deferred_local_observes_replacement_and_its_host(tmp_path, capture, inv
         assert "second>" not in web.javascript
 
 
+@pytest.mark.parametrize("read", [
+    'i == 0 or str(later) == "first"',
+    "save(reads, lambda: str(later))",
+])
+def test_forward_comprehension_only_formats_values_passing_the_filter(tmp_path, read):
+    script = tmp_path / "forward.py"
+    script.write_text(dedent(f"""\
+        from typing import Callable
+        from pyjs import js
+
+        @js
+        class First:
+            def __str__(self) -> str:
+                return "first"
+
+        @js
+        class Second:
+            def __str__(self) -> str:
+                return input("second>")
+
+        @js
+        def save(reads: list[Callable[[], str]], read: Callable[[], str]) -> bool:
+            reads.append(read)
+            return True
+
+        def main() -> None:
+            items: list[First | Second] = [First(), Second()]
+            reads: list[Callable[[], str]] = []
+            result = [1 for i in [0, 1] if {read}
+                      for item in items if isinstance(item, First)
+                      for copy in [item] for later in [copy]]
+            print(len(result))
+            if len(reads):
+                print(reads[0]())
+
+        if __name__ == "__main__":
+            main()
+    """))
+    source = script.read_text()
+    with compile_source(source) as web:
+        assert "second>" not in web.javascript
+    with pytest.raises(CompilationError, match="input.*terminal"):
+        compile_source(source.replace(" if isinstance(item, First)", ""))
+    expected = run([sys.executable, str(script)])
+    actual = run(command("js", str(script)))
+    assert expected.returncode == 0
+    assert (actual.returncode, actual.stdout, actual.stderr) == (0, expected.stdout, b"")
+
+
 @pytest.mark.parametrize("body, prefix", [
     ("""\
         values: list[First | Second] = [Second()]

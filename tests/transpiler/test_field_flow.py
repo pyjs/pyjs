@@ -506,6 +506,23 @@ def main() -> int:
         analyze_source(source, wrap=False, environment=JS_ENVIRONMENT)
 
 
+@pytest.mark.parametrize("first, second", [
+    ("n", "0.5"),
+    ("Draft()", "Published()"),
+])
+def test_comprehension_capture_after_an_inner_loop_checks_every_write(first, second):
+    source = "from collections.abc import Callable\n" + SOURCE + f'''
+def main() -> str:
+    reads: list[Callable[[], str]] = [
+        lambda: str(item) for n in [1, 2] for item in [{first}]
+        for i in [0] for item in ([{second}] if n == 1 else [])
+    ]
+    return reads[0]()
+'''
+    with pytest.raises(CompilationError, match="targets cannot change type or representation"):
+        analyze_source(source, wrap=False, environment=JS_ENVIRONMENT)
+
+
 def test_repeated_comprehension_cell_cannot_hide_an_incompatible_write():
     source = SOURCE + '''
 def main() -> int:
