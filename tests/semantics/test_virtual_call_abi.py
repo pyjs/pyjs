@@ -779,6 +779,47 @@ def test_virtual_host_mapping_outside_iterable_slot(base, annotation):
                 pass
 
 
+@pytest.mark.parametrize("base,annotation", [("", "Host | Local"), ("", "Local | Host"), ("Host", "Host")])
+@pytest.mark.parametrize("named", [False, True])
+def test_virtual_host_mapping_after_last_spread(base, annotation, named):
+    end = ", end: str" if named else ""
+    suffix = " + end" if named else ""
+    keyword = ", end='!'" if named else ""
+    source = f'''
+        from collections.abc import Iterable
+        from pyjs import js
+        @js.native
+        class Host:
+            def render(self, labels: Iterable[str], meta: dict[str, str]{end}) -> str:
+                return ''.join(labels) + meta['name']{suffix}
+        @js
+        class Local({base}):
+            def render(self, labels: Iterable[str], meta: dict[str, str]{end}) -> str:
+                return ''.join(labels) + ''.join(labels) + meta['name']{suffix}
+        @js
+        def check(value: {annotation}, items: list[list[str]], more: list[list[str]]):
+            meta = {{'name': 'b'}}
+            print(value.render(*items, meta{keyword}))
+            print(value.render(*items, *(meta,){keyword}))
+            print(value.render(*[*items, meta]{keyword}))
+            print(value.render(*more, *items, *(meta,){keyword}))
+        def main():
+            check(Local(), [['a']], [])
+            check(Host(), [['a']], [])
+        main()
+    '''
+    host = """globalThis.Host = class {
+        render(labels, meta, end = '') { return [...labels].join('') + meta.get('name') + end; }
+    };"""
+    ending = '!\n' if named else '\n'
+    assert_host_semantics(source, host, ('aab' + ending) * 4 + ('ab' + ending) * 4)
+    # A later pack could supply the dictionary itself, moving meta to slot 0.
+    conflict = source.replace("*items, meta", "*more, meta, *list([meta])", 1)
+    with pytest.raises(CompilationError, match="incompatible iterable conversions"):
+        with compile_source(conflict):
+            pass
+
+
 def test_starred_method_consumes_a_lone_pack_after_required_keywords():
     assert_semantics('''
         import asyncio

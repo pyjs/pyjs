@@ -1,7 +1,9 @@
+from itertools import product
+
 import pytest
 
 from pyjs.analysis.diagnostics import CompilationError
-from pyjs.javascript.transpiler import bundle_import
+from pyjs.javascript.transpiler import Transpiler, bundle_import
 from pyjs.testing.helpers import (
     aat,
     ad,
@@ -12,6 +14,27 @@ from pyjs.testing.helpers import (
     at,
     diagnostic_text,
 )
+
+
+def test_mapping_slot_bounds_match_concrete_pack_expansions():
+    # Enumerate small valid calls independently of the emitter's bounds.
+    # Mark each source as the only possible mapping, including a whole pack.
+    for size in range(1, 5):
+        for spreads in product((False, True), repeat=size):
+            expansions = []
+            for widths in product(*(range(5) if spread else (1,) for spread in spreads)):
+                if sum(widths) <= 4:
+                    expansions.append([i for i, width in enumerate(widths) for _ in range(width)])
+            for minimum in range(5):
+                for maximum in range(minimum, 5):
+                    calls = [call for call in expansions if minimum <= len(call) <= maximum]
+                    if not calls:
+                        continue
+                    for source in range(size):
+                        operands = [(spread, i == source) for i, spread in enumerate(spreads)]
+                        for slot in range(maximum):
+                            expected = any(slot < len(call) and call[slot] == source for call in calls)
+                            assert Transpiler.mapping_reaches_slot(operands, {slot}, minimum, maximum) == expected
 
 
 def test_virtual_override_defaulted_operand_abi():

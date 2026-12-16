@@ -2457,11 +2457,15 @@ class Transpiler(_Unparser):
             bool(method.vararg is not None and (method.defaults or method.kwonlyargs or method.kwarg)))
 
     @staticmethod
-    def positional_limit(method, node):
-        # A position supplied by name cannot also come from a valid *pack.
+    def positional_bounds(method, node):
+        # A named positional parameter caps the number of positional values.
+        # If it is required, a valid call has exactly that many.
         names = {keyword.arg for keyword in node.keywords}
-        return next((index for index, param in enumerate(method.params)
-                     if index >= method.posonly_count and param.arg in names), None)
+        required = len(method.params) - len(method.defaults)
+        for index, param in enumerate(method.params):
+            if index >= method.posonly_count and param.arg in names:
+                return min(index, required), index
+        return required, len(method.params) if method.vararg is None else None
 
     @staticmethod
     def supplied_argument_layout(method, node, count):
@@ -2519,23 +2523,28 @@ class Transpiler(_Unparser):
                 operands.append((True, self.needs_iterable_adapter(analyzed_value_type(arg), unpacked=True)))
             else:
                 operands.append((False, self.iterable_adapter_type(arg, unpacked=unpacked) is not None))
-        limit = self.positional_limit(method, node)
-        if limit is None and method.vararg is None:
-            limit = len(method.params)
-        remaining = sum(not spread for spread, _ in operands)
-        first = 0
-        variable = False
+        return self.mapping_reaches_slot(operands, slots, *self.positional_bounds(method, node))
+
+    @staticmethod
+    def mapping_reaches_slot(operands, slots, minimum, maximum):
+        # A fixed prefix counts from the start, a fixed suffix from the
+        # possible ends. Between spreads, either pack may take all the slack.
+        spreads = sum(spread for spread, _ in operands)
+        fixed = len(operands) - spreads
+        before = seen_spreads = 0
         for spread, converts in operands:
-            variable |= spread
-            remaining -= not spread
-            last = len(method.params) - 1
-            if not variable:
-                last = first
-            elif limit is not None:
-                last = limit - remaining - 1
-            if converts and any(first <= slot <= last for slot in slots):
-                return True
-            first += not spread
+            if converts:
+                after = fixed - before - (not spread)
+                first = before if seen_spreads < spreads else max(before, minimum - after - 1)
+                stop = None
+                if not seen_spreads and not spread:
+                    stop = before + 1
+                elif maximum is not None:
+                    stop = maximum - after
+                if any(first <= slot and (stop is None or slot < stop) for slot in slots):
+                    return True
+            seen_spreads += spread
+            before += not spread
         return False
 
     def method_conversions(self, node, variants):
@@ -2573,10 +2582,9 @@ class Transpiler(_Unparser):
             # A named required parameter fixes the exact length of the
             # positional prefix, regardless of the number of * expressions.
             method = variants[0]
-            limit = self.positional_limit(method, node)
-            if limit is None or limit >= len(method.params) - len(method.defaults):
+            count, _ = self.positional_bounds(method, node)
+            if count == len(method.params) - len(method.defaults):
                 return False
-            count = limit
         supplied_layouts = {self.supplied_argument_layout(method, node, count) for method in variants}
         # Equal destinations are not enough: direct lowering lifts required
         # keywords ahead of options, which can reorder effects and exceptions.
