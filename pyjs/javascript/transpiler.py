@@ -2228,18 +2228,7 @@ class Transpiler(_Unparser):
             called_function = None
         elif isinstance(called_function, Class):
             called_function = called_function.find("__init__")
-        native_iterable_parameters = set()
-        if isinstance(called_function, Function):
-            implementation = js_metadata(called_function.py_obj, "implementation")
-            if implementation is None and called_function.cls is not None:
-                implementation = js_metadata(called_function.cls.py_obj, "implementation")
-            if implementation is not None and implementation.kind == "native":
-                # Host APIs consume JavaScript iterables, whereas emitted Python
-                # functions must retain the source for repeated iteration/identity.
-                native_iterable_parameters = {
-                    index for index, param in enumerate(called_function.params)
-                    if abstract_iterable(param.annotation.obj)
-                }
+        native_iterable_parameters = self.native_iterable_parameters(called_function)
         needs_empty_options = False
         if not is_builtin and isinstance(called_function, Function):
             required_count = len(called_function.params) - len(called_function.defaults)
@@ -2316,6 +2305,20 @@ class Transpiler(_Unparser):
                 self.visit_call_arg(e)
                 first = False
 
+    @staticmethod
+    def native_iterable_parameters(function):
+        if not isinstance(function, Function):
+            return ()
+        implementation = js_metadata(function.py_obj, "implementation")
+        if implementation is None and function.cls is not None:
+            implementation = js_metadata(function.cls.py_obj, "implementation")
+        if implementation is None or implementation.kind != "native":
+            return ()
+        # Host APIs consume JavaScript iterables, whereas emitted Python
+        # functions must retain the source for repeated iteration/identity.
+        return {index for index, param in enumerate(function.params)
+                if abstract_iterable(param.annotation.obj)}
+
     def visit_native_starred_args(self, args, iterable_parameters):
         # Syntactic argument indices are not parameter indices after * expansion.
         # Evaluate the argument pack once, then adapt only present bound values;
@@ -2374,10 +2377,17 @@ class Transpiler(_Unparser):
         if (method.cls is None or method.is_property
                 or method.is_property_setter or method.name == "__init__"
                 or method.cls.container.scope.is_builtins
-                or method.inline_decorator is not None
-                or not CallGraphVisitor.is_virtual_method_reference(node)):
+                or method.inline_decorator is not None):
             return ()
         receiver = analyzed_value_object(node.value)
+        if isinstance(receiver, Class) and not method.is_static and not self.is_super_member(node):
+            self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
+                      f"JavaScript method {method.name!r} requires an instance",
+                      help="Access the method through an instance rather than the class.")
+        if not CallGraphVisitor.is_virtual_method_reference(node):
+            # A fixed target still needs the source-order check before
+            # lowering required keywords to positional arguments.
+            return (method,)
         # cls is typed as type[Base], but overrides live on subclasses of Base.
         members = [receiver] if isinstance(receiver, Class) else get_type_members(analyzed_value_type(node.value))
         roots = (self.current_function or self.entry_point).visited
@@ -2521,6 +2531,7 @@ class Transpiler(_Unparser):
 
     def emit_virtual_method_call(self, node, layouts):
         supplied = list(node.args) + [keyword.value for keyword in node.keywords]
+        native_iterables = self.native_iterable_parameters(node.func.obj)
         function = self.temporary_name("method")
         arguments = [self.temporary_name("argument") for _ in supplied]
         self.write("((" + ", ".join([function, *arguments]) + ") => ")
@@ -2528,7 +2539,13 @@ class Transpiler(_Unparser):
             if branch < len(layouts) - 1:
                 self.write(f"{function}.length === {required} ? ")
             self.write(function + "(")
-            self.write(", ".join(arguments[index] for index in positional))
+            for slot, index in enumerate(positional):
+                if slot:
+                    self.write(", ")
+                value = arguments[index]
+                if slot in native_iterables and (value_type := self.iterable_adapter_type(supplied[index])) is not None:
+                    value = iterable_source(value, value_type, allow_none=True)
+                self.write(value)
             if options:
                 if positional:
                     self.write(", ")

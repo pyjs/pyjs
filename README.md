@@ -333,10 +333,12 @@ override changes required parameters to defaults, including renamed
 positional operands. Omitted values use the runtime method's defaults. Calls
 that already route supplied operands correctly and preserve their evaluation
 order remain direct, including overrides that add unused optional parameters.
-This works for fixed parameters on instance, class and static methods. If
-the receiver can vary, PyJS rejects overrides that switch between an instance
-method and a class or static method. JavaScript looks them up on different
-objects. Class and static methods can override each other.
+For fixed parameters on instance, class and static methods, PyJS evaluates
+keyword arguments in source order even when the exact method is known.
+Access instance methods through an instance. If the receiver can vary,
+PyJS rejects overrides that switch between an instance method and a class
+or static method. JavaScript looks them up on different objects. Class and
+static methods can override each other.
 
 Ambiguous same-arity layouts, argument unpacking and variable-length signatures
 report compilation diagnostics when their calling conventions differ. Bound

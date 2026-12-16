@@ -151,6 +151,9 @@ def test_virtual_override_unused_defaults_preserve_direct_emission():
             print(update(Base()))
             print(update(Extra()))
             print(reordered(Extra()))
+            base = Base()
+            print(base.total(first=1, second=2))
+            print(base.total(second=2, first=1))
     ''', '''
         class Base:
 
@@ -172,6 +175,9 @@ def test_virtual_override_unused_defaults_preserve_direct_emission():
             print(update(Base()))
             print(update(Extra()))
             print(reordered(Extra()))
+            base: Base = Base()
+            print(base.[Base]total(first=1, second=2))
+            print(base.[Base]total(second=2, first=1))
     ''', '''
         export class Base {
 
@@ -199,6 +205,9 @@ def test_virtual_override_unused_defaults_preserve_direct_emission():
             console.log(update(new Base()));
             console.log(update(new Extra()));
             console.log(reordered(new Extra()));
+            var base = new Base();
+            console.log(base.total(1, {second: 2}));
+            console.log((($method3, $argument4, $argument5) => $method3($argument5, {['second']: $argument4}))(base.total.bind(base), 2, 1));
         }
     ''')
 

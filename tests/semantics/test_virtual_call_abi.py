@@ -49,6 +49,90 @@ def test_inherited_class_method_preserves_the_requested_subclass(expression):
     ''')
 
 
+@pytest.mark.parametrize("method", [
+    "def compute(self, ",
+    "@staticmethod\n            def compute(",
+    "@classmethod\n            def compute(cls, ",
+])
+@pytest.mark.parametrize("receiver", ["alias", "Base()", "parameter"])
+@pytest.mark.parametrize("default", ["", " = 4"])
+def test_fixed_lookup_preserves_keyword_effects(method, receiver, default):
+    assert_semantics(f'''
+        from pyjs import js
+
+        @js
+        class Box:
+            def __init__(self):
+                self.item: int | None = 8
+
+            def clear(self) -> int:
+                self.item = None
+                return 1
+
+        @js
+        def stop() -> int:
+            raise ValueError("stop")
+
+        @js
+        class Base:
+            {method}x: int, y: int{default}) -> int:
+                return x + y
+
+        @js
+        class Child(Base):
+            {method}x: int, y: int{default}, z: int = 3) -> int:
+                return x + y + z
+
+        @js
+        def check(parameter: Base):
+            parent = Base()
+            alias = parent
+            box = Box()
+            try:
+                {receiver}.compute(y=stop(), x=box.clear())
+            except ValueError:
+                print(box.item is None)
+            try:
+                {receiver}.compute(x=box.clear(), y=stop())
+            except ValueError:
+                print(box.item is None)
+
+        def main():
+            check(Base())
+            print(Child().compute(1, 4))
+        main()
+    ''')
+
+
+@pytest.mark.parametrize("receiver", ["cls", "Base"])
+def test_unbound_instance_method_requires_instance(receiver):
+    source = f'''
+        from pyjs import js
+        @js
+        class Base:
+            def compute(self, n: int) -> int:
+                return n
+
+            @classmethod
+            def check(cls, flag: bool) -> int:
+                if flag:
+                    return {receiver}.compute(2)
+                return cls().compute(2)
+        @js
+        class Child(Base):
+            def compute(self, n: int = 5) -> int:
+                return n * 3
+        def main():
+            print(Base.check(False), Child.check(False))
+        main()
+    '''
+    with pytest.raises(CompilationError, match="requires an instance") as error:
+        with compile_source(source):
+            pass
+    assert error.value.diagnostic.code == "PYJS2001"
+    assert error.value.text.strip() == f"return {receiver}.compute(2)"
+
+
 @pytest.mark.parametrize("descriptor,parameters", [
     ("@staticmethod", ""),
     ("@classmethod", "cls, "),
