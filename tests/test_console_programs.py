@@ -1194,11 +1194,16 @@ def test_deferred_local_observes_replacement_and_its_host(tmp_path, capture, inv
         assert "second>" not in web.javascript
 
 
+@pytest.mark.parametrize("guard", [
+    "if isinstance(item, First)",
+    "for skip in [False] if not (skip or isinstance(item, Second))",
+    "if not (i > 0 and later is item or not isinstance(item, First))",
+])
 @pytest.mark.parametrize("read", [
     'i == 0 or str(later) == "first"',
     "save(reads, lambda: str(later))",
 ])
-def test_forward_comprehension_only_formats_values_passing_the_filter(tmp_path, read):
+def test_forward_comprehension_only_formats_values_passing_the_filter(tmp_path, read, guard):
     script = tmp_path / "forward.py"
     script.write_text(dedent(f"""\
         from typing import Callable
@@ -1223,7 +1228,7 @@ def test_forward_comprehension_only_formats_values_passing_the_filter(tmp_path, 
             items: list[First | Second] = [First(), Second()]
             reads: list[Callable[[], str]] = []
             result = [1 for i in [0, 1] if {read}
-                      for item in items if isinstance(item, First)
+                      for item in items {guard}
                       for copy in [item] for later in [copy]]
             print(len(result))
             if len(reads):
@@ -1236,7 +1241,7 @@ def test_forward_comprehension_only_formats_values_passing_the_filter(tmp_path, 
     with compile_source(source) as web:
         assert "second>" not in web.javascript
     with pytest.raises(CompilationError, match="input.*terminal"):
-        compile_source(source.replace(" if isinstance(item, First)", ""))
+        compile_source(source.replace(guard, "if isinstance(item, First) or i == 0"))
     expected = run([sys.executable, str(script)])
     actual = run(command("js", str(script)))
     assert expected.returncode == 0

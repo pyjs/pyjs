@@ -79,6 +79,21 @@ def test_forward_lookup_respects_intervening_guards_and_local_targets():
     ''')
 
 
+def test_forward_lookup_keeps_independent_guards_under_negation():
+    assert_semantics('''
+        values: list[int | str] = ["a", 1]
+        print([later for i in [0, 1] if i == 0 or later == "A"
+               for x in values for skip in [False] if not (skip or isinstance(x, int))
+               for y in [x.upper()] for later in [y]])
+        print([later for i in [0, 1] for x in values
+               if not (i == 1 and later != "A" or isinstance(x, int))
+               for later in [x.upper()]])
+        print(list(later for i in [0, 1] for x in values
+                   if not not ((i == 0 or later == "A") and isinstance(x, str))
+                   for later in [x.upper()]))
+    ''')
+
+
 def test_forward_capture_uses_the_assignment_preceding_its_source():
     assert_semantics('''
         from typing import Callable

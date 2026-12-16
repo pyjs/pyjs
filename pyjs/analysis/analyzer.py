@@ -2527,6 +2527,18 @@ def without_docstring(statements: list[ast.stmt]) -> list[ast.stmt]:
     return statements
 
 
+def implied_conditions(test, when_true):
+    """Yield only the individual tests whose outcome this branch guarantees."""
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        yield from implied_conditions(test.operand, not when_true)
+    elif isinstance(test, ast.BoolOp):
+        if isinstance(test.op, ast.And) == when_true:
+            for value in test.values:
+                yield from implied_conditions(value, when_true)
+    else:
+        yield test, when_true
+
+
 class LambdaScope(LocalScope):
     pass
 
@@ -3953,17 +3965,10 @@ class InferenceVisitor(ast.NodeVisitor):
 
         if not isinstance(test, ast.BoolOp):
             return []
-        if isinstance(test.op, ast.And):
-            all_values_are_known = when_true
-        else:
-            assert isinstance(test.op, ast.Or)
-            all_values_are_known = not when_true
-        if not all_values_are_known:
-            return []
         narrowings = []
         visitor = self
-        for value in test.values:
-            value_narrowings = visitor.get_condition_narrowings(value, when_true)
+        for value, outcome in implied_conditions(test, when_true):
+            value_narrowings = visitor.get_condition_narrowings(value, outcome)
             narrowings.extend(value_narrowings)
             for value_node, value_type in value_narrowings:
                 visitor = visitor.narrow(value_node, value_type)
@@ -15436,17 +15441,6 @@ class InferenceVisitor(ast.NodeVisitor):
                     needed.update(reads(step))
             return steps
 
-        def guarded(reader, test, unavailable):
-            # Each conjunct is true before the next iterable runs. Skip
-            # proofs requiring a target we are still trying to infer.
-            if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
-                for value in test.values:
-                    reader = guarded(reader, value, unavailable)
-                return reader
-            if unavailable.isdisjoint(expression_reads(test)):
-                return reader.narrow_for_condition(test, True)
-            return reader
-
         def resolve(name):
             if name in targets:
                 later = targets[name]
@@ -15464,7 +15458,10 @@ class InferenceVisitor(ast.NodeVisitor):
                         else:
                             unavailable.difference_update(writes[step])
                     for test in node.generators[step].ifs:
-                        reader = guarded(reader, test, unavailable)
+                        # Exclude only proofs that depend on an unresolved cell.
+                        for term, outcome in implied_conditions(test, True):
+                            if unavailable.isdisjoint(expression_reads(term)):
+                                reader = reader.narrow_for_condition(term, outcome)
                 _, protocol = source(later, reader)
                 comprehension_scope.shared.add(name)
                 # Unpacking must not install siblings before the real write.
