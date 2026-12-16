@@ -797,6 +797,10 @@ that local instead. For example, after `isinstance(row.item, Text)`,
 `item = row.item` followed by `read = lambda: item` lets PyJS omit the
 other renderers, provided you don't reassign `item`.
 
+If the local can be reassigned, a lambda or generator can see the new
+value. JavaScript compilation uses the local's declared type in that case.
+Put the check inside the callback if the value can change between calls.
+
 ### Operator overloading
 
 Built-in operators use their normal JavaScript equivalents for compatible

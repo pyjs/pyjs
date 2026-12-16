@@ -1224,6 +1224,11 @@ class NativeInferenceVisitor(IRInferenceVisitor):
         retain(result, analyzed_value_type(result))
         return result
 
+    def deferred_binding(self, binding):
+        # Native payload loads check the original narrowing at runtime.
+        # Guard expressions instead read the current storage below.
+        return binding
+
     def guard_value(self, value, *, preserve_local=False):
         # A fresh guard observes storage, not an earlier flow proof.
         # A deferred closure can run after a capture becomes None OR another
@@ -1234,13 +1239,8 @@ class NativeInferenceVisitor(IRInferenceVisitor):
                 # A selected and/or operand carries a result type, not just a
                 # Boolean test. Retain proofs established in this execution;
                 # only enclosing creation-time proofs can be stale captures.
-                if self.deferred_parent is None:
+                if not self.captured_binding(binding):
                     return value
-                scope = self.scope
-                while scope is not self.deferred_parent:
-                    if scope is binding.scope:
-                        return value
-                    scope = scope.parent
             declaration = binding.storage_declaration
             if declaration is not binding:
                 guarded = type(value)(declaration, **{name: getattr(value, name) for name in value._fields})

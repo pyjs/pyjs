@@ -121,6 +121,7 @@ class FieldFlow(ast.NodeVisitor):
         self.loops = {}
         self.active = []
         self.writes = Counter()
+        self.last_write = {}
         self.sources = {}
         self.origins = {}
         self.summaries = EffectSummaries()
@@ -147,6 +148,7 @@ class FieldFlow(ast.NodeVisitor):
         else:
             self.bindings.pop(node.id, None)
             self.writes[node.id] += 1
+            self.last_write[node.id] = len(self.events)
             self.events.append(node)
 
     def assign(self, target, value):
@@ -320,6 +322,13 @@ class FieldFlow(ast.NodeVisitor):
 
     visit_While = visit_loop
 
+    def capture(self, node):
+        # A later iteration can rebind even a target preceding the callback.
+        self.offsets[node] = self.active[0].start if self.active else len(self.events)
+
+    def may_rebind(self, node, name):
+        return self.last_write.get(name, -1) >= self.offsets.get(node, 0)
+
     def visit_Lambda(self, node):
         for value in (*node.args.defaults, *node.args.kw_defaults):
             if value is not None:
@@ -327,6 +336,7 @@ class FieldFlow(ast.NodeVisitor):
         for arg in ast.iter_child_nodes(node.args):
             if isinstance(arg, ast.arg):
                 self.writes[arg.arg] += 1
+        self.capture(node)
         self.events.append(node)
         saved, self.bindings = self.bindings, {}
         self.visit(node.body)
@@ -363,12 +373,17 @@ class FieldFlow(ast.NodeVisitor):
     visit_withitem = visit_deferred
 
     def visit_comprehension_expression(self, node):
+        if isinstance(node, ast.GeneratorExp):
+            self.capture(node)
         self.bindings.clear()
         self.events.append(node)
         for generator in node.generators:
             self.visit(generator.iter)
             self.events.append(generator)
+            # Targets bind in the comprehension, never in the outer function.
+            outer_writes, self.last_write = self.last_write, {}
             self.visit(generator.target)
+            self.last_write = outer_writes
             for condition in generator.ifs:
                 self.condition(condition)
         if isinstance(node, ast.DictComp):

@@ -1166,6 +1166,34 @@ def callback_script(tmp_path, program):
     return script
 
 
+@pytest.mark.parametrize("capture, invoke", [
+    ("lambda: item", "print(read())"),
+    ("lambda: print(item)", "read()"),
+    ("(item for _ in [1])", "print(next(read))"),
+])
+def test_deferred_local_observes_replacement_and_its_host(tmp_path, capture, invoke):
+    script = callback_script(tmp_path, f"""\
+        def main() -> None:
+            item: First | Second = First()
+            if isinstance(item, First):
+                read = {capture}
+                item = Second()
+                {invoke}
+            print(input("next>"))
+    """)
+    for argv in ([sys.executable, str(script)], command("js", str(script))):
+        result = run(argv, b"A\nB\n")
+        assert (result.returncode, result.stdout.splitlines(), result.stderr) == (0, [b"second>A", b"next>B"], b"")
+
+    source = script.read_text().split('print(input("next>"))')[0]
+    with pytest.raises(CompilationError, match="input.*terminal") as error:
+        compile_source(source)
+    assert "Second.__str__ -> input" in error.value.diagnostic.help[0]
+    snapshot = source.replace(f"read = {capture}", "saved = item\n        read = " + capture.replace("item", "saved"))
+    with compile_source(snapshot) as web:
+        assert "second>" not in web.javascript
+
+
 @pytest.mark.parametrize("capture, before, after", [
     ("later = lambda: read()", "later()", "later()"),
     ("later = (read for i in [1])", "pass", "next(later)()"),

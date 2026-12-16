@@ -2557,9 +2557,8 @@ class InferenceVisitor(ast.NodeVisitor):
         self.func = func
         self.scope = scope or func.scope
         self.assignment_scope = func.scope
-        # Parent of the current deferred expression; proofs below this scope
-        # belong to its execution, while enclosing proofs belong to creation.
-        self.deferred_parent = None
+        # Proofs below this parent belong to execution, enclosing ones to creation.
+        self.deferred: tuple[LocalScope, ast.Lambda | ast.GeneratorExp] | None = None
         self.assignment_target: ast.AST | None = None
         self.contextual_types: dict[ast.AST, Class | UnionType] = {}
         self.contextual_numeric_formats: dict[ast.AST, NumericFormat] = {}
@@ -3939,7 +3938,7 @@ class InferenceVisitor(ast.NodeVisitor):
         visitor = type(self)(self.func, scope)
         visitor.assignment_scope = self.assignment_scope
         visitor.written_names = self.written_names
-        visitor.deferred_parent = self.deferred_parent
+        visitor.deferred = self.deferred
         visitor.loop_break_collectors = self.loop_break_collectors
         visitor.pending_finally_breaks = self.pending_finally_breaks
         visitor.flow_widenings = self.flow_widenings
@@ -4012,10 +4011,6 @@ class InferenceVisitor(ast.NodeVisitor):
                 else:
                     if isinstance(declared, Instance) and declared.storage_declaration.has_declared_type:
                         value.storage_binding = declared.storage_declaration
-                if self.module.backend == "js" and value.storage_binding is None:
-                    # A newly inferred join has no common storage declaration.
-                    # Keep its incoming bindings for late formatter discovery.
-                    value.branch_bindings = tuple(item.storage_declaration for item in branch_values)
                 apply_representation(
                     value,
                     merged_representation(value_type, typed_representations),
@@ -6214,11 +6209,35 @@ class InferenceVisitor(ast.NodeVisitor):
             self.inline_class_reference(attr, node)
         return attribute
 
+    def captured_binding(self, binding):
+        if self.deferred is None:
+            return False
+        parent, _ = self.deferred
+        scope = self.scope
+        while scope is not parent:
+            if scope is binding.scope:
+                return False
+            scope = scope.parent
+        return True
+
+    def deferred_binding(self, binding):
+        declaration = binding.storage_declaration
+        if declaration is binding or not self.captured_binding(binding):
+            return binding
+        if self.func.field_flow is None:
+            self.func.field_flow = FieldFlow(self.func)
+        _, expression = self.deferred
+        if self.func.field_flow.may_rebind(expression, binding.name):
+            return declaration
+        return binding
+
     def visit_Name(self, node: ast.Name):
         try:
             value = self.scope.search(node.id)
         except NameError:
             self.fail_name_lookup(node)
+        if self.deferred is not None and isinstance(value, Instance):
+            value = self.deferred_binding(value)
         if node.id == "super":
             name = Name(value, id="super")
             owner = self.func
@@ -12435,12 +12454,7 @@ class InferenceVisitor(ast.NodeVisitor):
             for branch_scope in reversed(scopes):
                 for name, value in branch_scope.names.items():
                     if isinstance(value, Instance):
-                        original = value
                         value = value.reassign(name, snapshot_scope, self.func)
-                        if self.module.backend == "js" and value.storage_binding is None:
-                            # A break snapshots the scope, not the value. Keep
-                            # the binding that can supply this exit at runtime.
-                            value.branch_bindings = (original,)
                     snapshot_scope.add(value, name)
             snapshot = self.child_visitor(snapshot_scope)
             if self.pending_finally_breaks:
@@ -12630,7 +12644,7 @@ class InferenceVisitor(ast.NodeVisitor):
                 help="Define the lambda with the callable's expected parameters.",
             )
         visitor = type(self)(self.func, LocalScope(self.scope))
-        visitor.deferred_parent = self.scope
+        visitor.deferred = self.scope, node
         parameter_representations = parameter_representations or (None,) * len(
             parameter_types
         )
@@ -15230,7 +15244,7 @@ class InferenceVisitor(ast.NodeVisitor):
 
     def comprehension_visitor(self):
         visitor = type(self)(self.func, LocalScope(self.scope))
-        visitor.deferred_parent = self.deferred_parent
+        visitor.deferred = self.deferred
         return visitor
 
     def analyze_comprehension_generators(self, node):
@@ -15280,7 +15294,7 @@ class InferenceVisitor(ast.NodeVisitor):
         if isinstance(node, ast.GeneratorExp):
             # The outer iterable was evaluated above, in the enclosing scope.
             # Only the remaining clauses/body execute after construction.
-            visitor.deferred_parent = self.scope
+            visitor.deferred = self.scope, node
         generators = []
         for index, generator_node in enumerate(node.generators):
             iter_node, protocol = source(index)
