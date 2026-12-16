@@ -432,6 +432,7 @@ def _direct(args, command_parser: argparse.ArgumentParser) -> int:
         if compilation.terminal_input and not args.json:
             if args.v:
                 _print_sources(program, compilation, include_dependencies=False)
+                sys.stdout.flush()
             return node.run_interactive(javascript).returncode
         result = node.run_javascript(javascript)
     except (OSError, RuntimeError) as error:

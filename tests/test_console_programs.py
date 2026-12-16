@@ -61,6 +61,16 @@ def test_prompt_precedes_input_and_lines_are_not_lost(tmp_path, target):
         reader.join(timeout=2)
 
 
+def test_verbose_listing_precedes_interactive_output_on_a_pipe(tmp_path):
+    script = tmp_path / "echo.py"
+    script.write_text('def main() -> None:\n    print(input("word>"))\n')
+    result = run(command("js", "-v", script.name), b"pear\n", cwd=tmp_path)
+    assert (result.returncode, result.stderr) == (0, b"")
+    lines = result.stdout.splitlines()
+    assert lines[0] == b"===== echo.js ====="
+    assert lines[-1] == b"word>pear"
+
+
 @pytest.mark.parametrize("target", ["js", "jvm", "native"])
 def test_inclusive_random_and_invalid_bounds(tmp_path, target):
     path = tmp_path / "draw.py"
