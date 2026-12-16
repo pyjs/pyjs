@@ -2340,9 +2340,9 @@ class Transpiler(_Unparser):
             return None
         is_super = self.is_super_member(node)
         receiver_type = analyzed_value_object(node.value)
+        variants = self.virtual_method_variants(node) if adapt else ()
         if isinstance(receiver_type, Class) and not method.is_static and not is_super:
             return None
-        variants = self.virtual_method_variants(node) if adapt else ()
         if len({len(variant.params) - len(variant.defaults) for variant in variants}) > 1:
             self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
                       "JavaScript bound method values cannot mix calling conventions",
@@ -2386,7 +2386,7 @@ class Transpiler(_Unparser):
         key = method, tuple(members), frozenset(roots)
         if key in self.virtual_method_cache:
             return self.virtual_method_cache[key]
-        methods = {method}
+        methods = {method, *node.union_functions}
         for root in roots:
             for candidate in root.compilation_objects:
                 if (isinstance(candidate, Class)
@@ -2394,6 +2394,12 @@ class Transpiler(_Unparser):
                     override = candidate.find_attrs(method.name)
                     if isinstance(override, Function) and override.is_analyzed:
                         methods.add(override)
+        # An argument adapter cannot find an override on the constructor
+        # when the call looks up the method on the prototype, or vice versa.
+        if any(variant.is_static != method.is_static for variant in methods):
+            self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
+                      "JavaScript virtual methods cannot mix instance and class lookup",
+                      help="Use instance methods throughout or use only static and class methods.")
         result = tuple(sorted(methods, key=lambda value: (value.cls.name, value.name)))
         self.virtual_method_cache[key] = result
         return result

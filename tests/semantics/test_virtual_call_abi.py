@@ -49,6 +49,91 @@ def test_inherited_class_method_preserves_the_requested_subclass(expression):
     ''')
 
 
+@pytest.mark.parametrize("descriptor,parameters", [
+    ("@staticmethod", ""),
+    ("@classmethod", "cls, "),
+])
+@pytest.mark.parametrize("setup,call,default", [
+    ("", "receiver.clear(alias, True)", " = False"),
+    ("", "receiver.clear(alias, enabled=True)", " = False"),
+    ("", "receiver.clear(alias, True)", ""),
+    ("callback = receiver.clear", "callback(alias, True)", ""),
+])
+def test_dynamic_method_cannot_switch_lookup_location(descriptor, parameters, setup, call, default):
+    source = f'''
+        from pyjs import js
+
+        @js
+        class Box:
+            def __init__(self):
+                self.item: int | None = 8
+
+        @js
+        class Base:
+            def clear(self, box: Box, enabled: bool) -> None:
+                pass
+
+        @js
+        class Child(Base):
+            {descriptor}
+            def clear({parameters}box: Box, enabled: bool{default}) -> None:
+                if enabled:
+                    box.item = None
+
+        @js
+        def check(receiver: Base) -> int:
+            box = Box()
+            alias = box
+            if box.item is not None:
+                {setup}
+                {call}
+                if box.item is None:
+                    return 17
+            return 8
+
+        def main():
+            print(check(Base()), check(Child()))
+        main()
+    '''
+    with pytest.raises(CompilationError, match="cannot mix instance and class lookup") as error:
+        with compile_source(source):
+            pass
+    assert error.value.diagnostic.code == "PYJS2001"
+    assert error.value.text.strip() == (setup or call)
+
+
+@pytest.mark.parametrize("descriptor,parameters", [("staticmethod", ""), ("classmethod", "cls, ")])
+def test_class_override_by_instance_requires_known_receiver(descriptor, parameters):
+    source = f'''
+        from pyjs import js
+
+        @js
+        class Base:
+            @{descriptor}
+            def compute({parameters}n: int) -> int:
+                return n
+
+        @js
+        class Child(Base):
+            def compute(self, n: int) -> int:
+                return n * 3
+
+        @js
+        def update(value: Base) -> int:
+            return value.compute(2)
+
+        def main():
+            parent = Base()
+            child = Child()
+            print(parent.compute(2), child.compute(2))
+        main()
+    '''
+    assert_semantics(source)
+    with pytest.raises(CompilationError, match="cannot mix instance and class lookup"):
+        with compile_source(source.replace("parent.compute(2), child.compute(2)", "update(parent), update(child)")):
+            pass
+
+
 @pytest.mark.parametrize("method,receiver,parent", [
     ("classmethod", "cls, ", "super()"),
     ("staticmethod", "", "Base"),

@@ -6064,7 +6064,7 @@ class InferenceVisitor(ast.NodeVisitor):
                     parameters=tuple(getattr(param, "representation", None) for param in attr.params),
                     result=result_representation,
                 ))
-            if (not union_functions and attr.is_method and not attr.is_static
+            if (not union_functions and attr.is_method
                     and isinstance(node.value, ast.Name) and isinstance(value_obj, Instance)
                     and isinstance(value_obj.cls, Class) and value_obj.cls.subclasses
                     and not value_obj.cls.container.scope.is_builtins):

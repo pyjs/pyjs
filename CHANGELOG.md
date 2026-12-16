@@ -84,8 +84,8 @@
 - JavaScript virtual calls preserve supplied operands when subclass overrides
   change required/defaulted parameter layouts. Runtime defaults remain owned
   by the selected override, with receiver and operand evaluation performed
-  once. Unsupported ambiguous layouts and bound-method convention changes
-  receive diagnostics instead of silently substituting default values.
+  once. PyJS diagnoses ambiguous layouts, bound-method convention changes
+  and virtual calls that mix instance methods with class or static methods.
 
 - JavaScript augmented assignments call application `__iadd__` and related
   in-place methods before ordinary binary operators. Mutating methods preserve
