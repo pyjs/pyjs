@@ -8,8 +8,23 @@ from pyjs.native.analysis import NATIVE_ENVIRONMENT
 from pyjs.webassembly.analysis import WEBASSEMBLY_ENVIRONMENT
 
 
+def test_forward_lookup_reports_an_unsupported_filter_binding_at_its_definition():
+    source = """\
+def main() -> int:
+    return len([later for i in [0] if i == 0 or later == 1
+                if isinstance(n := i, int) for later in [n]])
+"""
+    with pytest.raises(CompilationError, match="assignment expressions are not supported") as caught:
+        with analyze_source(source, wrap=False, environment=JS_ENVIRONMENT):
+            pass
+    error = caught.value
+    assert error.lineno == 3
+    assert error.text[error.offset - 1:error.end_offset - 1] == "n := i"
+
+
 @pytest.mark.parametrize("source", ["[1]", "[i{depth}]", "[item{depth}]", "[row.name]"])
-def test_forward_lookup_does_not_replay_unrelated_nested_filters(monkeypatch, source):
+@pytest.mark.parametrize("attribute", [False, True])
+def test_forward_lookup_does_not_replay_unrelated_nested_filters(monkeypatch, source, attribute):
     visits = 0
     original = InferenceVisitor.analyze_comprehension_generators
 
@@ -19,12 +34,19 @@ def test_forward_lookup_does_not_replay_unrelated_nested_filters(monkeypatch, so
         return original(visitor, node)
 
     monkeypatch.setattr(InferenceVisitor, "analyze_comprehension_generators", count)
-    expression = "True"
     levels = 6
-    for depth in range(levels):
-        expression = (f"[x{depth} for i{depth} in [0] if i{depth} == 0 or x{depth} == 1 "
-                      f"if {expression} for item{depth} in [1] for x{depth} in {source.format(depth=depth)}]")
-    program = f'''
+
+    def measure(forward):
+        nonlocal visits
+        visits = 0
+        expression = "[row]" if attribute else "True"
+        for depth in range(levels):
+            check = f"{expression}[0].name" if attribute else expression
+            guard = f"or x{depth} == 1" if forward else ""
+            item = "row" if attribute else f"x{depth}"
+            expression = (f"[{item} for i{depth} in [0] if i{depth} == 0 {guard} "
+                          f"if {check} for item{depth} in [1] for x{depth} in {source.format(depth=depth)}]")
+        program = f'''
 from pyjs import js
 @js
 class Row:
@@ -34,8 +56,13 @@ def main() -> int:
     row = Row()
     return len({expression})
 '''
-    with analyze_source(program, wrap=False, environment=JS_ENVIRONMENT):
-        assert levels <= visits <= 2 * levels
+        with analyze_source(program, wrap=False, environment=JS_ENVIRONMENT):
+            return visits
+
+    control = measure(False)
+    assert levels <= measure(True) <= control + levels
+    if not attribute:
+        assert control <= 2 * levels
 
 
 @pytest.mark.parametrize("environment", [JS_ENVIRONMENT, NATIVE_ENVIRONMENT, JVM_ENVIRONMENT, WEBASSEMBLY_ENVIRONMENT],

@@ -152,6 +152,34 @@ def test_forward_lookup_leaves_unrelated_field_checks_to_the_normal_walk():
     ''')
 
 
+def test_forward_lookup_preserves_guards_on_filter_inputs():
+    assert_semantics('''
+        from pyjs import js
+        @js
+        class Box:
+            def __init__(self, value: int | str):
+                self.value = value
+        box = Box("a")
+        texts: list[str | int] = ["a", 1]
+        print([later for i in [0, 1] if i == 0 or later == "A" for text in texts
+               if isinstance(text, str) and isinstance(box.value, str) and text.upper() == "A"
+               for later in [box.value.upper()]])
+        print([later for i in [0, 1] if i == 0 or later == "A"
+               for text in texts if isinstance(text, str)
+               for word in [text.upper()] for take in [word == "A"]
+               if isinstance(box.value, str) if take for later in [box.value.upper()]])
+        print([later for i in [0, 1] if i == 0 or later == "A"
+               for text in [Box("a"), Box(1)] if isinstance(text.value, str)
+               if i >= 0
+               if isinstance(box.value, str) if text.value.upper() == "A"
+               for later in [box.value.upper()]])
+        print([later for i in [0, 1] for text in [Box("a"), Box(1)]
+               if isinstance(text.value, str) if i == 0 or later == "A"
+               if text.value.upper() == "A" if isinstance(box.value, str)
+               for later in [box.value.upper()]])
+    ''')
+
+
 def test_forward_capture_uses_the_assignment_preceding_its_source():
     assert_semantics('''
         from typing import Callable

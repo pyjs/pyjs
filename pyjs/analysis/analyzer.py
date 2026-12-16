@@ -15455,10 +15455,13 @@ class InferenceVisitor(ast.NodeVisitor):
                     if step + 1 == later or step + 1 in required or step + 1 in optional:
                         fields = set(field_reads(node.generators[step + 1].iter))
                         fields.intersection_update(path for test in generator.ifs for path in field_reads(test))
-                    proofs[step] = needed.copy(), fields
                     if fields:
                         for test in generator.ifs:
                             filters.update(expression_reads(test))
+                            fields.update(field_reads(test))
+                    # Every input we evaluate for an effect needs its own
+                    # proofs too, including transitive filter-only sources.
+                    proofs[step] = needed | filters, fields
                 if step == entered or step in resolving:
                     continue
                 if not needed.isdisjoint(writes[step]):
@@ -15484,9 +15487,21 @@ class InferenceVisitor(ast.NodeVisitor):
             guarded = False
             nested = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
             for test in tests:
+                for part in ast.walk(test):
+                    if isinstance(part, ast.NamedExpr) and part.target.id in needed:
+                        reader.visit(part)
                 for term, outcome in implied_conditions(test, True, unavailable=unavailable):
-                    if guarded and not any(isinstance(part, nested) for part in ast.walk(term)):
-                        _, reader = filter_condition(reader, term, outcome)
+                    # Even narrowing an attribute can visit its receiver.
+                    # A nested comprehension is already an unknown effect.
+                    if any(isinstance(part, nested) for part in ast.walk(term)):
+                        continue
+                    if guarded:
+                        try:
+                            _, reader = filter_condition(reader, term, outcome)
+                        except CompilationError:
+                            # Unresolved cells can hide an intervening effect.
+                            # Leave this term unknown until the ordinary walk.
+                            pass
                         continue
                     field = fields and not fields.isdisjoint(field_reads(term))
                     if field or not needed.isdisjoint(expression_reads(term)):
