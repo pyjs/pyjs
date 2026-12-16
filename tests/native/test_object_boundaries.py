@@ -86,7 +86,7 @@ def test_header_queries_still_check_stale_kinds_and_explicit_cast_layouts(tmp_pa
             if isinstance(holder.value, list):
                 change(holder)
                 try:
-                    len(holder.value)
+                    len(cast(list[bool], holder.value))
                 except TypeError:
                     checked += 1
             return 0 if checked == 2 else 1

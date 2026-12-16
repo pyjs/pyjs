@@ -3045,6 +3045,7 @@ class GenericClass(Object):
 
 class Function(Object):
     scope: FunctionScope
+    field_flow = None
 
     def __init__(self, func: callable, container: Object):
         # staticmethod and classmethod descriptors do not expose __name__.
@@ -3140,6 +3141,7 @@ class Function(Object):
 
     def reset(self):
         self.is_analyzed = False
+        self.field_flow = None
         self.signature_analyzed = False
         self.scope.names = {}
         if self.cls is not None:
@@ -3448,6 +3450,8 @@ class DependencyError(Exception):
 
 
 class Instance(Object):
+    field_guard: ast.Attribute | None = None
+
     def __init__(
         self,
         name: str,
@@ -3521,6 +3525,7 @@ class Instance(Object):
         new.has_declared_type = self.has_declared_type
         new.storage_binding = self.storage_binding
         new.narrowed_from = getattr(self, "narrowed_from", None)
+        new.field_guard = self.field_guard
         apply_representation(new, self.representation)
         return new
 
@@ -3672,6 +3677,9 @@ class UnpackAssignment(ast.stmt):
 
 
 class Name(ast.Name):
+    lexical_super = False
+    class_receiver = False
+
     def __init__(
         self,
         obj: Object | UnionType,
@@ -3685,16 +3693,9 @@ class Name(ast.Name):
         super().__init__(**kwargs)
 
 
-def is_lexical_super_call(node: ast.AST, function: Function | None) -> bool:
+def is_lexical_super_call(node: ast.AST) -> bool:
     """Distinguish the analyzed base binding from a callable named super."""
-    if not (isinstance(node, ast.Call) and isinstance(node.func, Name)
-            and node.func.id == "super"):
-        return False
-    while isinstance(function, Function):
-        if function.cls is not None:
-            return node.func.obj is function.cls.super
-        function = function.container
-    return False
+    return isinstance(node, ast.Call) and isinstance(node.func, Name) and node.func.lexical_super
 
 
 class RuntimeFunctionReference(ast.expr):
@@ -3739,6 +3740,21 @@ class StaticCast(ast.expr):
         super().__init__(**kwargs)
 
 
+class CheckedReceiver(StaticCast):
+    """Evaluate and check the receiver at lookup time, before call arguments."""
+
+    _fields = ("value", "helper")
+
+    def __init__(self, obj, value, attribute, helper=None):
+        super().__init__(obj, value)
+        self.attribute = attribute
+        self.helper = helper
+
+    @property
+    def message(self):
+        return f"'NoneType' object has no attribute '{self.attribute}'"
+
+
 class AnalyzedExpression(ast.expr):
     """Analysis-only splice for a value already visited in this inference pass.
 
@@ -3775,6 +3791,8 @@ class EvaluateOnce(ast.expr):
 
 
 class Attribute(ast.Attribute):
+    exact_receiver = False
+
     def __init__(
         self,
         obj: Object,

@@ -38,6 +38,7 @@ from tests.backend_semantics import (
     DOCUMENT_COLLECTION_CONTRACT,
     EXCEPTION_OBJECT_CONTRACT,
     FIELD_ASSIGNMENT_CONTRACT,
+    FIELD_FLOW_CONTRACT,
     FIXED_TUPLE_ASSIGNMENT_CONTRACT,
     GENERATOR_CLEANUP_CONTRACT,
     GENERIC_OPERATOR_CONTRACT,
@@ -51,6 +52,7 @@ from tests.backend_semantics import (
     MAPPING_LOOKUP_REPRESENTATION_CONTRACT,
     MIXED_TRUTH_CONDITION_CONTRACT,
     NESTED_CONDITIONAL_CONTRACT,
+    NULLABLE_RECEIVER_CONTRACT,
     NUMERIC_NAME_CONTRACT,
     PORTABLE_FAILURE_SOURCES,
     POSTPONED_DATACLASS_CONTRACT,
@@ -723,6 +725,15 @@ def test_webassembly_nested_conditional_order(tmp_path):
     contract = NESTED_CONDITIONAL_CONTRACT
     result = int(execute(tmp_path, contract.source))
     assert result == 0, contract.failure(result)
+
+
+def test_webassembly_field_access_boundaries():
+    with pytest.raises(WebAssemblyUnsupported) as caught:
+        transpile_webassembly(FIELD_FLOW_CONTRACT.source)
+    assert str(caught.value) == "WebAssembly union value storage is not implemented"
+    with pytest.raises(CompilationError) as caught:
+        transpile_webassembly(NULLABLE_RECEIVER_CONTRACT.source)
+    assert caught.value.diagnostic.message == "native IR exception handlers are not implemented"
 
 
 def test_webassembly_mixed_truth_condition_storage_boundary():
@@ -1746,6 +1757,47 @@ def main(flag: bool) -> float:
 
     assert execute(tmp_path, source, "1") == "4"
     assert execute(tmp_path, source, "0") == "-1"
+
+
+def test_nullable_method_checks_the_receiver_before_arguments(tmp_path):
+    source = """
+class Reader:
+    def read(self, number: int) -> int:
+        return number
+
+def use(reader: Reader | None, divisor: int) -> int:
+    return reader.read(12 // divisor)
+
+def main(present: bool) -> int:
+    if present:
+        return use(Reader(), 3)
+    return use(None, 0)
+"""
+    assert execute(tmp_path, source, "1") == "4"
+    with pytest.raises(subprocess.CalledProcessError) as caught:
+        execute(tmp_path, source, "0")
+    assert "null" in caught.value.stderr.lower()
+
+
+def test_optional_field_after_conditional_initialization(tmp_path):
+    source = """
+class Item:
+    def __init__(self, n: int):
+        self.n = n
+
+class Holder:
+    def __init__(self, item: Item | None):
+        self.item = item
+
+    def read(self, stale: bool) -> int:
+        if self.item is None or stale:
+            self.item = Item(7)
+        return self.item.n
+
+def main() -> int:
+    return Holder(None).read(False) * 10 + Holder(Item(3)).read(False)
+"""
+    assert execute(tmp_path, source) == "73"
 
 
 def test_webassembly_nullable_gc_fields_hold_application_objects(tmp_path):

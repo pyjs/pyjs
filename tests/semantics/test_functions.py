@@ -401,6 +401,39 @@ def test_mapping_union_spread_evaluates_source_once():
     ''')
 
 
+@pytest.mark.parametrize("annotation", ["dict[str, int]", "Iterable[str]"])
+def test_inline_mapping_expansion_captures_keys_after_awaited_keyword(annotation):
+    assert_semantics(f'''
+        import asyncio
+        from collections.abc import Callable, Iterable
+        from pyjs import js
+
+        @js.inline("() => [{{_args_joined}}].join({{sep}})")
+        def render(*items: str, sep: str) -> Callable[[], str]:
+            return lambda: sep.join(items)
+
+        @js
+        async def change(items: dict[str, int]) -> str:
+            print("change")
+            items["b"] = 8
+            return ":"
+
+        @js
+        def source(items: dict[str, int]) -> {annotation}:
+            print("source")
+            return items
+
+        @js
+        async def main() -> None:
+            items = {{"a": 7}}
+            read = render(*source(items), sep=await change(items))
+            items["c"] = 9
+            print(read(), read())
+
+        asyncio.run(main())
+    ''')
+
+
 @pytest.mark.parametrize("abstract", [False, True])
 def test_native_constructor_consumes_mapping_keys(abstract):
     annotation = "Iterable[str]" if abstract else "dict[str, int]"
@@ -487,7 +520,13 @@ def test_native_host_optional_iterable_preserves_absence(source_type, expression
     ''')
 
 
-def test_native_host_expansion_binds_multiple_parameters_after_evaluation():
+@pytest.mark.parametrize("call,trace", [
+    ("receiver().combine(*pack('a'), separator(), *pack('b'))", "receiver\na\nseparator\nb\n"),
+    ("receiver().combine(*pack('a'), right=pack('b')[0], separator=separator())", "receiver\na\nb\nseparator\n"),
+    ("Host().combine(right=pack('b')[0], separator=separator(), left=pack('a')[0])", "b\nseparator\na\n"),
+    ("receiver().combine(right=pack('b')[0], separator=separator(), left=pack('a')[0])", "receiver\nb\nseparator\na\n"),
+])
+def test_native_host_binds_multiple_parameters_after_evaluation(call, trace):
     from pyjs.javascript.source import compile_source
     from pyjs.tooling.node import Node
 
@@ -512,9 +551,9 @@ def test_native_host_expansion_binds_multiple_parameters_after_evaluation():
             return ':'
         @js
         def main():
-            print(receiver().combine(*pack('a'), separator(), *pack('b')))
+            print(CALL)
         main()
-    '''
+    '''.replace("CALL", call)
     # A small real JS host implementation lets the test cover a method with
     # multiple Iterable parameters without requiring a browser/network API.
     with compile_source(source) as compilation:
@@ -529,7 +568,7 @@ def test_native_host_expansion_binds_multiple_parameters_after_evaluation():
     actual = Node().run_javascript(javascript)
     assert expected.returncode == actual.returncode == 0
     assert expected.stderr == actual.stderr == ''
-    assert expected.stdout == actual.stdout == 'receiver\na\nseparator\nb\na:b\n'
+    assert expected.stdout == actual.stdout == trace + 'a:b\n'
 
 
 @pytest.mark.parametrize("body", [

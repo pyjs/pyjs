@@ -26,6 +26,7 @@ from pyjs.analysis.ir import (
     build_program_ir,
 )
 from pyjs.analysis.objects import (
+    CheckedReceiver,
     Class,
     Function,
     Instance,
@@ -128,6 +129,7 @@ I32_EXTEND8_S = 0xC0
 I32_EXTEND16_S = 0xC1
 REF_NULL = 0xD0
 REF_IS_NULL = 0xD1
+REF_AS_NON_NULL = 0xD4
 I32_LOAD = 0x28
 F32_LOAD = 0x2A
 F64_LOAD = 0x2B
@@ -1626,6 +1628,13 @@ class WebAssemblyEmitter:
         code.append(END)
 
     def expression(self, code: bytearray, node: ast.expr) -> ValueType | None:
+        if isinstance(node, CheckedReceiver):
+            reference = self.expression(code, node.value)
+            if not isinstance(reference, bytes):
+                raise WebAssemblyUnsupported("WebAssembly receiver requires reference storage", node)
+            # Check at lookup, even when a method never reads self.
+            code.append(REF_AS_NON_NULL)
+            return reference
         if isinstance(node, ast.Constant):
             if isinstance(node.value, bool):
                 code.append(I32_CONST)

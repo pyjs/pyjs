@@ -30,6 +30,7 @@ from .objects import (
     Instance,
     TypedDictClass,
     UnionType,
+    is_lexical_super_call,
 )
 from .objects import Dict as AnalyzedDict
 from .objects import List as AnalyzedList
@@ -358,7 +359,7 @@ class IRLoweringTransformer(ast.NodeTransformer):
         ).get("__builtin__", False):
             # super() selects an inherited implementation for the existing
             # receiver; it does not construct an instance of the base class.
-            if isinstance(call.func, ast.Name) and call.func.id == "super":
+            if is_lexical_super_call(call):
                 return call
             return ObjectNew(call, target)
         if (

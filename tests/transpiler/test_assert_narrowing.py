@@ -148,13 +148,11 @@ def test_empty_literal_truth_is_false_without_container_type_arguments():
 @pytest.mark.parametrize("environment", [JS_ENVIRONMENT, NATIVE_ENVIRONMENT])
 @pytest.mark.parametrize("body", [
     "assert value is not None or allowed",
-    "assert value is not None\n    value = None",
     "try:\n        assert value is not None\n    except AssertionError:\n        pass",
     "for item in [1]:\n        assert value is not None",
 ])
 def test_assert_proofs_do_not_escape_unproved_or_invalidated_paths(environment, body):
-    with pytest.raises(CompilationError, match="upper"):
-        analyze_source(f'''
+    with analyze_source(f'''
 from pyjs import js
 @js
 def read(value: str | None, allowed: bool) -> str:
@@ -162,4 +160,20 @@ def read(value: str | None, allowed: bool) -> str:
     return value.upper()
 def main() -> str:
     return read(None, True)
+''', wrap=False, environment=environment) as analysis:
+        assert "$require_receiver(value, 'upper')" in analysis.types
+
+
+@pytest.mark.parametrize("environment", [JS_ENVIRONMENT, NATIVE_ENVIRONMENT])
+def test_definitely_none_is_not_an_optional_receiver(environment):
+    with pytest.raises(CompilationError, match="upper"):
+        analyze_source('''
+from pyjs import js
+@js
+def read(value: str | None) -> str:
+    assert value is not None
+    value = None
+    return value.upper()
+def main() -> str:
+    return read("ok")
 ''', wrap=False, environment=environment)

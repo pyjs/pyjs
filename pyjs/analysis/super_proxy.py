@@ -5,12 +5,12 @@ import ast
 from pyjs.analysis.analyzer import analyzed_value_type
 from pyjs.analysis.ir import Block, BlockArgument, Jump
 from pyjs.analysis.lifetime import lambda_captures
+from pyjs.analysis.objects import is_lexical_super_call
 from pyjs.analysis.type_relations import same_analyzer_type
 
 
 def is_receiver(node):
-    return (getattr(node, "lexical_super_receiver", False)
-            or isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "super")
+    return getattr(node, "lexical_super_receiver", False) or is_lexical_super_call(node)
 
 
 def prepare(function, unsupported, backend):

@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from pyjs.analysis.analyzer import *
+from pyjs.analysis.evaluation_order import deferred_star
 from pyjs.python import (
     _dict,
     _range,
@@ -922,6 +923,7 @@ class Transpiler(_Unparser):
         self.exporter = exporter
         self.temporary_index = 0
         self.virtual_method_cache = {}
+        self.parent_bindings = {}
         self.source_maps = source_maps
         self.include_object = include_object
         self.reference_object = reference_object
@@ -942,6 +944,8 @@ class Transpiler(_Unparser):
         self.direct_call_target = None
         self.comparison_bindings = {}
         self.awaited_comparisons = {}
+        self.inline_bindings = {}
+        self.loop_bindings = {}
 
     @contextmanager
     def caught_exception(self, name):
@@ -1093,8 +1097,10 @@ class Transpiler(_Unparser):
         # scope. Nested comparisons still use the caller's allocated locals.
         transpiler.comparison_bindings = self.comparison_bindings
         transpiler.awaited_comparisons = self.awaited_comparisons
+        transpiler.inline_bindings = self.inline_bindings
         transpiler.temporary_index = self.temporary_index
         transpiler.virtual_method_cache = self.virtual_method_cache
+        transpiler.parent_bindings = self.parent_bindings
         if isinstance(node, (ast.IfExp, ast.JoinedStr, ast.Await)):
             precedence = _Precedence.ATOM
         if precedence is not None:
@@ -1271,6 +1277,8 @@ class Transpiler(_Unparser):
                 )
             ):
                 self.generate_bind_method(init)
+        if parent := self.parent_bindings.pop(node.obj, None):
+            self.fill(f"const {parent} = globalThis.Object.getPrototypeOf({class_name});")
         if node.obj.client_defaults:
             self.fill(f"{class_name}.__pyjs_defaults__ = ")
             self.traverse(
@@ -1356,6 +1364,12 @@ class Transpiler(_Unparser):
     def visit_StaticCast(self, node):
         self.traverse(node.value)
 
+    def visit_CheckedReceiver(self, node):
+        self.traverse(node.helper)
+        self.write("(")
+        self.visit_call_arg(node.value)
+        self.write(f", {node.attribute!r})")
+
     def visit_EvaluateOnce(self, node: EvaluateOnce):
         self.write("((")
         self.write(node.parameter)
@@ -1425,7 +1439,7 @@ class Transpiler(_Unparser):
                     if line:
                         self.fill(line)
             else:
-                self.declare_awaited_comparison_locals(node.body)
+                self.declare_expression_locals(node.body)
                 if node.args.kwarg is not None:
                     name = javascript_identifier(node.args.kwarg.arg)
                     rest_name = f"${name}"
@@ -1439,19 +1453,71 @@ class Transpiler(_Unparser):
         if self.exporter is not None and isinstance(func.container, Module):
             self.fill(self.exporter(javascript_identifier(node.name)))
 
-    def declare_awaited_comparison_locals(self, body):
-        def walk(node):
+    @staticmethod
+    def capture_inline_operands(node):
+        return (isinstance(node.func, Attribute) and isinstance(node.func.value, CheckedReceiver)
+                or node.keywords and any(isinstance(arg, ast.Starred) for arg in node.args)
+                or callable_member(analyzed_value_type(node)) is not None)
+
+    @staticmethod
+    def is_super_member(node):
+        return isinstance(node, ast.Attribute) and is_lexical_super_call(node.value)
+
+    def declare_expression_locals(self, body):
+        suspends = self.current_function.is_async or self.current_function.is_generator
+
+        def needs_bindings(node):
+            return (suspends and isinstance(node, Call)
+                    and getattr(getattr(node.func, "obj", None), "inline_decorator", None)
+                    and self.capture_inline_operands(node))
+
+        def walk(node, bindings):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                 return
-            if isinstance(node, ChainedCompare) and any(isinstance(value, ast.Await) for value in ast.walk(node)):
+            if suspends and isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                # Only the outer iterable runs in this activation. The map,
+                # filter or generator body captures its own operands per call.
+                walk(node.generators[0].iter, bindings)
+                return
+            if suspends and isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+                local = []
+                if isinstance(node, ast.While):
+                    walk(node.test, local)
+                else:
+                    walk(node.iter, bindings)
+                    walk(node.target, local)
+                for statement in node.body:
+                    walk(statement, local)
+                for statement in node.orelse:
+                    walk(statement, bindings)
+                if local:
+                    self.loop_bindings[node] = ", ".join(local)
+                return
+            if needs_bindings(node):
+                # A template can itself await or yield. Keep it in the caller
+                # without wrapping it in a function or adding a suspension.
+                names = []
+                if isinstance(node.func, Attribute) and not self.is_super_member(node.func):
+                    names.append(self.temporary_name("receiver"))
+                names.extend(self.temporary_name("arg") for _ in node.args)
+                names.extend(self.temporary_name("arg") for kw in node.keywords if kw.arg is not None)
+                self.inline_bindings[node] = names
+                bindings.extend(names)
+            if isinstance(node, ChainedCompare) and any(
+                isinstance(value, (ast.Await, ast.Yield)) or needs_bindings(value)
+                for value in ast.walk(node)
+            ):
                 names = [self.temporary_name("compare") for _ in node.temporaries]
                 self.awaited_comparisons[node] = names
                 self.fill("var " + ", ".join(names) + ";")
             for child in ast.iter_child_nodes(node):
-                walk(child)
+                walk(child, bindings)
 
+        bindings = []
         for statement in body:
-            walk(statement)
+            walk(statement, bindings)
+        if bindings:
+            self.fill("let " + ", ".join(bindings) + ";")
 
     def record_function_scope(self, func, node, generated_start):
         if (
@@ -1570,11 +1636,18 @@ class Transpiler(_Unparser):
     def visit_arg(self, node):
         self.write(javascript_identifier(node.arg))
 
+    @staticmethod
+    def inline_receiver(receiver):
+        # A runtime helper takes the instance, not the lookup proxy.
+        if is_lexical_super_call(receiver):
+            return Name(receiver.func.obj, id="this")
+        return receiver
+
     def visit_RuntimeFunctionReference(self, node: RuntimeFunctionReference):
         self.write(node.alias)
         if node.receiver is not None:
             self.write(".bind(null, ")
-            self.traverse(node.receiver)
+            self.traverse(self.inline_receiver(node.receiver))
             self.write(")")
 
     def visit_BoundGetattr(self, node: BoundGetattr):
@@ -1752,7 +1825,7 @@ class Transpiler(_Unparser):
             call = Call(node.obj, func=node.func)
             vars(call).update(vars(node))
             call.forwarded_func = None
-            if is_lexical_super_call(forwarded.value, self.current_function):
+            if self.is_super_member(forwarded):
                 # As in ordinary super.member emission, this is lexical lookup,
                 # not a standalone JS construction or a read of uninitialized
                 # `this` before a derived constructor calls super.__init__.
@@ -1957,13 +2030,45 @@ class Transpiler(_Unparser):
                 argument_precedence = None
             else:
                 operator_precedence, self_precedence, argument_precedence = operator_rule
+            # Bind checked receivers before arguments. A template returning a
+            # closure must also capture its operands per call, not the loop's
+            # last values. Keep argument awaits and yields in the caller.
+            capture = self.capture_inline_operands(node)
+            bindings = self.inline_bindings.get(node)
+            operands = {}
+
+            def operand(value, prefix="arg"):
+                if not capture:
+                    return value
+                name = bindings[len(operands)] if bindings else self.temporary_name(prefix)
+                operands[name] = value
+                return name
+
             self_ = None
-            if isinstance(node.func, Attribute):
-                self_ = self.isolated_visit(node.func.value, self_precedence)
+            if self.is_super_member(node.func):
+                # Lookup already selected the base template. Only read this
+                # if it uses {self}: static calls can precede super().__init__.
+                self_ = "this"
+            elif isinstance(node.func, Attribute):
+                self_ = operand(self.isolated_visit(node.func.value, self_precedence), "receiver")
             elif isinstance(node.func.obj, Class):
                 self_ = node.func.obj._self
+            arguments = []
+            snapshot = None
+            for arg in node.args:
+                if not capture or not isinstance(arg, ast.Starred):
+                    arguments.append(operand(self.isolated_call_arg(arg, argument_precedence)))
+                elif node.keywords and deferred_star(node):
+                    name = operand(self.isolated_call_arg(arg.value))
+                    adapter = self.iterable_adapter_type(arg.value)
+                    iterable = iterable_source(name, adapter) if adapter else name
+                    snapshot = f"{name} = [...{iterable}]"
+                    arguments.append("..." + name)
+                else:
+                    source = self.isolated_call_arg(arg, argument_precedence)
+                    arguments.append("..." + operand(f"[{source}]"))
             src = decorator_func.rewrite_call(
-                [self.isolated_call_arg(arg, argument_precedence) for arg in node.args],
+                arguments,
                 [
                     arg.obj
                     if isinstance(arg.obj, (GenericClass, Class, UnionType))
@@ -1973,7 +2078,7 @@ class Transpiler(_Unparser):
                 [analyzed_numeric_format(arg) for arg in node.args],
                 self_,
                 keyword_strs={
-                    keyword.arg: self.isolated_call_arg(keyword.value)
+                    keyword.arg: operand(self.isolated_call_arg(keyword.value))
                     for keyword in node.keywords
                     if keyword.arg is not None
                 },
@@ -2031,7 +2136,18 @@ class Transpiler(_Unparser):
             )
             if result_format is not None and not builtin:
                 src = normalize_numeric_expression(f"({src})", result_format)
-            if operator_precedence is None:
+            if snapshot:
+                # Only consume the saved source once all keywords succeeded,
+                # even if the template ignores it or returns a closure.
+                src = f"({snapshot}, {src})"
+            if len(operands) == 1 and src in operands:
+                self.write(operands[src])
+            elif bindings:
+                assignments = ", ".join(f"{name} = {value}" for name, value in operands.items())
+                self.write(f"({assignments}, {src})")
+            elif operands:
+                self.write(f"(({', '.join(operands)}) => ({src}))({', '.join(operands.values())})")
+            elif operator_precedence is None:
                 self.write(src)
             else:
                 with self.require_parens(operator_precedence, node):
@@ -2041,18 +2157,13 @@ class Transpiler(_Unparser):
         if self.visit_virtual_method_call(node):
             return
 
-        super_call = (
-            isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Call)
-            and isinstance(node.func.value.func, ast.Name)
-            and node.func.value.func.id == "super"
-        )
-
-        if super_call:
+        if self.is_super_member(node.func):
             if node.func.attr == "__init__":
                 self.write("super")
                 if issubclass(node.func.value.obj.py_obj, (CustomElement, ProxyElement)):
                     self.write("._create")
+            elif isinstance(node.func.obj, Function) and node.func.obj.is_static:
+                self.write(self.super_method_source(node.func, capture=False))
             else:
                 self.write("super.")
                 self.write(node.func.attr)
@@ -2074,6 +2185,8 @@ class Transpiler(_Unparser):
             self.traverse(node.func)
 
         args = list(node.args)
+        if args and isinstance(forwarded, Attribute) and args[0] is forwarded.value:
+            args[0] = self.inline_receiver(args[0])
         trailing_args = []
         keywords = list(node.keywords)
         called_function = call_target
@@ -2121,18 +2234,7 @@ class Transpiler(_Unparser):
             called_function = None
         elif isinstance(called_function, Class):
             called_function = called_function.find("__init__")
-        native_iterable_parameters = set()
-        if isinstance(called_function, Function):
-            implementation = js_metadata(called_function.py_obj, "implementation")
-            if implementation is None and called_function.cls is not None:
-                implementation = js_metadata(called_function.cls.py_obj, "implementation")
-            if implementation is not None and implementation.kind == "native":
-                # Host APIs consume JavaScript iterables, whereas emitted Python
-                # functions must retain the source for repeated iteration/identity.
-                native_iterable_parameters = {
-                    index for index, param in enumerate(called_function.params)
-                    if abstract_iterable(param.annotation.obj)
-                }
+        native_iterable_parameters = self.native_iterable_parameters(called_function)
         needs_empty_options = False
         if not is_builtin and isinstance(called_function, Function):
             required_count = len(called_function.params) - len(called_function.defaults)
@@ -2209,6 +2311,20 @@ class Transpiler(_Unparser):
                 self.visit_call_arg(e)
                 first = False
 
+    @staticmethod
+    def native_iterable_parameters(function):
+        if not isinstance(function, Function):
+            return set()
+        implementation = own_js_metadata(function.py_obj, "implementation")
+        if implementation is None and function.cls is not None:
+            implementation = own_js_metadata(function.cls.py_obj, "implementation")
+        if implementation is None or implementation.kind != "native":
+            return set()
+        # Host APIs consume JavaScript iterables, whereas emitted Python
+        # functions must retain the source for repeated iteration/identity.
+        return {index for index, param in enumerate(function.params)
+                if abstract_iterable(param.annotation.obj)}
+
     def visit_native_starred_args(self, args, iterable_parameters):
         # Syntactic argument indices are not parameter indices after * expansion.
         # Evaluate the argument pack once, then adapt only present bound values;
@@ -2225,26 +2341,50 @@ class Transpiler(_Unparser):
             self.visit_call_arg(arg)
         self.write("])")
 
+    def super_method_source(self, node, *, capture):
+        method = node.obj
+        caller = self.current_function
+        lookup, owner = "super", "this"
+        if caller is not None and not caller.is_static:
+            # In an instance body JS super selects the parent prototype.
+            # A class method needs the lexical parent but the runtime class.
+            if caller.name == "__init__" and not issubclass(caller.cls.py_obj, (CustomElement, ProxyElement)):
+                # Before super() there is no this, and a local may shadow
+                # either class name. Capture the parent in the module scope.
+                if caller.cls not in self.parent_bindings:
+                    self.parent_bindings[caller.cls] = self.temporary_name("parent")
+                lookup = self.parent_bindings[caller.cls]
+                owner = "new.target"
+            else:
+                lookup, owner = "super.constructor", "this.constructor"
+        source = f"{lookup}.{node.attr}"
+        if method.is_staticmethod or (not capture and lookup == "super"):
+            return source
+        return f"{source}.bind({owner})"
+
     def bound_method_source(self, node, *, adapt=True):
         if not isinstance(node, Attribute) or not isinstance(node.obj, Function):
             return None
         method = node.obj
-        if method.cls is None or method.is_staticmethod:
+        if method.cls is None:
             return None
-        is_super = (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)
-                    and node.value.func.id == "super")
+        is_super = self.is_super_member(node)
         receiver_type = analyzed_value_object(node.value)
-        if isinstance(receiver_type, Class) and not method.is_classmethod and not is_super:
+        variants = self.virtual_method_variants(node) if adapt else ()
+        if isinstance(receiver_type, Class) and not method.is_static and not is_super:
             return None
-        if adapt and len({len(variant.params) - len(variant.defaults)
-                          for variant in self.virtual_method_variants(node)}) > 1:
+        if len({len(variant.params) - len(variant.defaults) for variant in variants}) > 1:
             self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
                       "JavaScript bound method values cannot mix calling conventions",
                       help="Call the method directly inside a fixed-arity wrapper.")
+        if is_super and method.is_static:
+            return self.super_method_source(node, capture=True)
+        if adapt and method.is_staticmethod and not any(variant.is_classmethod for variant in variants):
+            return None
         receiver = "this" if is_super else self.isolated_visit(node.value)
         simple = is_super or isinstance(node.value, ast.Name)
         owner = receiver if simple else "$receiver"
-        if method.is_classmethod and isinstance(receiver_type, Instance):
+        if method.is_static and isinstance(receiver_type, Instance) and not is_super:
             owner += ".constructor"
         member = "[Symbol.iterator]" if node.attr == "__iter__" else f".{node.attr}"
         source = ("super" if is_super else owner) + member
@@ -2263,21 +2403,31 @@ class Transpiler(_Unparser):
         if not isinstance(node, Attribute) or not isinstance(node.obj, Function):
             return ()
         method = node.obj
-        if (method.cls is None or method.is_static or method.is_property
+        if (method.cls is None or method.is_property
                 or method.is_property_setter or method.name == "__init__"
                 or method.cls.container.scope.is_builtins
-                or method.inline_decorator is not None
-                or is_lexical_super_call(node.value, self.current_function)
-                or isinstance(analyzed_value_object(node.value), Class)):
+                or method.inline_decorator is not None):
             return ()
-        members = get_type_members(analyzed_value_type(node.value))
+        receiver = analyzed_value_object(node.value)
+        unbound = (self.current_function is not None and self.current_function.is_static
+                   if self.is_super_member(node) else isinstance(receiver, Class))
+        if unbound and not method.is_static:
+            self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
+                      f"JavaScript method {method.name!r} requires an instance",
+                      help="Access the method through an instance rather than the class.")
+        if not CallGraphVisitor.is_virtual_method_reference(node):
+            # A fixed target still needs the source-order check before
+            # lowering required keywords to positional arguments.
+            return (method,)
+        # cls is typed as type[Base], but overrides live on subclasses of Base.
+        members = [receiver] if isinstance(receiver, Class) else get_type_members(analyzed_value_type(node.value))
         roots = (self.current_function or self.entry_point).visited
         # Emission sees a finalized reachable graph. Keep repeated call sites
         # from rescanning that graph; isolated expression emitters share this.
         key = method, tuple(members), frozenset(roots)
         if key in self.virtual_method_cache:
             return self.virtual_method_cache[key]
-        methods = {method}
+        methods = {method, *node.union_functions}
         for root in roots:
             for candidate in root.compilation_objects:
                 if (isinstance(candidate, Class)
@@ -2285,33 +2435,49 @@ class Transpiler(_Unparser):
                     override = candidate.find_attrs(method.name)
                     if isinstance(override, Function) and override.is_analyzed:
                         methods.add(override)
+        # An argument adapter cannot find an override on the constructor
+        # when the call looks up the method on the prototype, or vice versa.
+        if any(variant.is_static != method.is_static for variant in methods):
+            self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
+                      "JavaScript virtual methods cannot mix instance and class lookup",
+                      help="Use instance methods throughout or use only static and class methods.")
         result = tuple(sorted(methods, key=lambda value: (value.cls.name, value.name)))
         self.virtual_method_cache[key] = result
         return result
 
     @staticmethod
-    def method_argument_layout(method):
+    def method_argument_layout(method, *, keywords):
         required = len(method.params) - len(method.defaults)
         return (required, tuple(
             f"${index}" if index < method.posonly_count else param.arg
-            for index, param in enumerate(method.params) if index >= required
+            for index, param in enumerate(method.params) if keywords or index >= required
         ), method.vararg is not None,
             # Extra keyword-only names do not move fixed positional arguments.
             # With *args, however, adding an options slot shifts the rest pack.
             bool(method.vararg is not None and (method.defaults or method.kwonlyargs or method.kwarg)))
 
     @staticmethod
-    def supplied_argument_layout(method, node):
-        if (method.is_static or method.inline_decorator is not None
-                or len(node.args) > len(method.params)
-                or any(isinstance(arg, ast.Starred) for arg in node.args)
+    def positional_bounds(method, node):
+        # A named positional parameter caps the number of positional values.
+        # If it is required, a valid call has exactly that many.
+        names = {keyword.arg for keyword in node.keywords}
+        required = len(method.params) - len(method.defaults)
+        for index, param in enumerate(method.params):
+            if index >= method.posonly_count and param.arg in names:
+                return min(index, required), index
+        return required, len(method.params) if method.vararg is None else None
+
+    @staticmethod
+    def supplied_argument_layout(method, node, count):
+        if (method.inline_decorator is not None
+                or count > len(method.params)
                 or any(keyword.arg is None for keyword in node.keywords)):
             return None
         required = len(method.params) - len(method.defaults)
         locations = [index if index < required else (
             f"${index}" if index < method.posonly_count else method.params[index].arg)
-            for index in range(len(node.args))]
-        bound = set(range(len(node.args)))
+            for index in range(count)]
+        bound = set(range(count))
         keyword_names = {keyword.arg for keyword in node.keywords}
         for named in node.keywords:
             index = next((index for index, param in enumerate(method.params)
@@ -2332,29 +2498,113 @@ class Transpiler(_Unparser):
             return None
         return required, tuple(locations)
 
+    def conflicting_conversion(self, node, method, slots):
+        # Only a mapping reaching a slot with competing conventions matters.
+        names = {method.params[i].arg for i in slots if method.posonly_count <= i < len(method.params)}
+        if any(kw.arg is None or kw.arg in names and self.iterable_adapter_type(kw.value) is not None
+               for kw in node.keywords):
+            return True
+        # Count definite operands on both sides of a variable-sized pack.
+        # Literal packs retain individual operands, even when their inferred
+        # item type is a union. Don't flatten their evaluation in the output.
+        operands = []
+        pending = [(arg, False) for arg in reversed(node.args)]
+        while pending:
+            arg, unpacked = pending.pop()
+            if isinstance(arg, ast.Starred):
+                if isinstance(arg.value, (ast.List, ast.Tuple)):
+                    pending.extend((item, True) for item in reversed(arg.value.elts))
+                    continue
+                pack = analyzed_value_type(arg.value)
+                if is_builtin_class(pack, "tuple") and not pack.tuple_variadic:
+                    operands.extend((False, self.needs_iterable_adapter(item, unpacked=True))
+                                    for item in pack.generic_types.values())
+                    continue
+                operands.append((True, self.needs_iterable_adapter(analyzed_value_type(arg), unpacked=True)))
+            else:
+                operands.append((False, self.iterable_adapter_type(arg, unpacked=unpacked) is not None))
+        return self.mapping_reaches_slot(operands, slots, *self.positional_bounds(method, node))
+
+    @staticmethod
+    def mapping_reaches_slot(operands, slots, minimum, maximum):
+        # A fixed prefix counts from the start, a fixed suffix from the
+        # possible ends. Between spreads, either pack may take all the slack.
+        spreads = sum(spread for spread, _ in operands)
+        fixed = len(operands) - spreads
+        before = seen_spreads = 0
+        for spread, converts in operands:
+            if converts:
+                after = fixed - before - (not spread)
+                first = before if seen_spreads < spreads else max(before, minimum - after - 1)
+                stop = None
+                if not seen_spreads and not spread:
+                    stop = before + 1
+                elif maximum is not None:
+                    stop = maximum - after
+                if any(first <= slot and (stop is None or slot < stop) for slot in slots):
+                    return True
+            seen_spreads += spread
+            before += not spread
+        return False
+
+    def method_conversions(self, node, variants):
+        # The runtime adapter can distinguish emitted arities, not the order
+        # of union members. Never hand a one-shot keys iterator to Python.
+        conversions = {}
+        for method in variants:
+            required = len(method.params) - len(method.defaults)
+            slots = self.native_iterable_parameters(method)
+            previous = conversions.setdefault(required, slots)
+            if previous == slots:
+                continue
+            if self.conflicting_conversion(node, method, previous ^ slots):
+                self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
+                          "JavaScript virtual methods require incompatible iterable conversions",
+                          help="Narrow the receiver before passing a mapping or an abstract iterable.")
+            conversions[required] = previous | slots
+        return conversions
+
     def visit_virtual_method_call(self, node):
         variants = self.virtual_method_variants(node.func)
-        if len({self.method_argument_layout(method) for method in variants}) < 2:
+        if not variants:
             return False
-        supplied_layouts = {self.supplied_argument_layout(method, node) for method in variants}
+        conversions = self.method_conversions(node, variants)
+        same_layout = len({self.method_argument_layout(method, keywords=bool(node.keywords))
+                           for method in variants}) == 1
+        if same_layout and not node.keywords:
+            return False
+        starred = any(isinstance(arg, ast.Starred) for arg in node.args)
+        if not same_layout and (starred or any(keyword.arg is None for keyword in node.keywords)):
+            self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
+                      "JavaScript virtual calls with changing calling conventions cannot unpack arguments")
+        count = len(node.args)
+        if starred:
+            # A named required parameter fixes the exact length of the
+            # positional prefix, regardless of the number of * expressions.
+            method = variants[0]
+            count, _ = self.positional_bounds(method, node)
+            if count == len(method.params) - len(method.defaults):
+                return False
+        supplied_layouts = {self.supplied_argument_layout(method, node, count) for method in variants}
         # Equal destinations are not enough: direct lowering lifts required
         # keywords ahead of options, which can reorder effects and exceptions.
         if None not in supplied_layouts and len(supplied_layouts) == 1:
             required, locations = supplied_layouts.pop()
             positional = tuple(locations.index(index) for index in range(required))
             options = {key: index for index, key in enumerate(locations) if isinstance(key, str)}
-            if (*positional, *options.values()) == tuple(range(len(locations))):
+            native_keywords = count < required and any(conversions.values())
+            in_order = (*positional, *options.values()) == tuple(range(len(locations)))
+            if not starred and not native_keywords and in_order:
                 return False
-            return self.emit_virtual_method_call(node, {required: (positional, options, set())})
-        if (any(isinstance(arg, ast.Starred) for arg in node.args)
-                or any(keyword.arg is None for keyword in node.keywords)):
-            self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
-                      "JavaScript virtual calls with changing calling conventions cannot unpack arguments")
+            return self.emit_virtual_method_call(node, {required: (positional, options, set())}, conversions,
+                                                 packed_count=count if starred else None)
+        if same_layout and None in supplied_layouts:
+            return False
         layouts = {}
         supplied = list(node.args) + [keyword.value for keyword in node.keywords]
         for method in variants:
             if (method.vararg is not None or method.kwarg is not None or method.kwonlyargs
-                    or method.is_static or method.inline_decorator is not None
+                    or method.inline_decorator is not None
                     or method.has_source_decorator or len(node.args) > len(method.params)):
                 self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
                           "JavaScript virtual calls with changing calling conventions require fixed ordinary parameters")
@@ -2396,18 +2646,41 @@ class Transpiler(_Unparser):
                 old_omitted.update(omitted)
             else:
                 layouts[required] = positional, options, omitted
-        return self.emit_virtual_method_call(node, layouts)
+        return self.emit_virtual_method_call(node, layouts, conversions)
 
-    def emit_virtual_method_call(self, node, layouts):
-        supplied = list(node.args) + [keyword.value for keyword in node.keywords]
+    def emit_virtual_method_call(self, node, layouts, conversions, *, packed_count=None):
         function = self.temporary_name("method")
-        arguments = [self.temporary_name("argument") for _ in supplied]
-        self.write("((" + ", ".join([function, *arguments]) + ") => ")
+        pack = self.temporary_name("pack") if packed_count is not None else None
+        sources = [] if pack else list(node.args)
+        sources.extend(keyword.value for keyword in node.keywords)
+        arguments = [self.temporary_name("argument") for _ in sources]
+        parameters = [function, pack] if pack else [function]
+        self.write("((" + ", ".join(parameters + arguments) + ") => ")
+        if pack:
+            self.write("{ ")
+            if deferred_star(node):
+                # Evaluate the source before keywords, but iterate it only
+                # after they succeed. Other spreads were expanded in place.
+                adapter = self.iterable_adapter_type(node.args[0].value)
+                source = iterable_source(pack, adapter) if adapter else pack
+                self.write(f"{pack} = [...{source}]; ")
+            self.write(f"if ({pack}.length !== {packed_count}) throw new TypeError('Invalid positional count'); return ")
+            arguments = [f"{pack}[{index}]" for index in range(packed_count)] + arguments
+        supplied = [None] * (packed_count or 0) + sources
         for branch, (required, (positional, options, _)) in enumerate(sorted(layouts.items())):
             if branch < len(layouts) - 1:
                 self.write(f"{function}.length === {required} ? ")
             self.write(function + "(")
-            self.write(", ".join(arguments[index] for index in positional))
+            for slot, index in enumerate(positional):
+                if slot:
+                    self.write(", ")
+                value = arguments[index]
+                if slot in conversions[required]:
+                    if supplied[index] is None:
+                        value = dynamic_iterable_source(value, allow_none=True)
+                    elif (value_type := self.iterable_adapter_type(supplied[index])) is not None:
+                        value = iterable_source(value, value_type, allow_none=True)
+                self.write(value)
             if options:
                 if positional:
                     self.write(", ")
@@ -2416,11 +2689,20 @@ class Transpiler(_Unparser):
             self.write(")")
             if branch < len(layouts) - 1:
                 self.write(" : ")
+        if pack:
+            self.write("; }")
         self.write(")(")
         # Bind before evaluating operands, as Python acquires the bound method
         # first. Argument awaits remain in the caller, not inside an adapter.
         self.write(self.bound_method_source(node.func, adapt=False))
-        for source in supplied:
+        if pack:
+            self.write(", ")
+            if deferred_star(node):
+                self.visit_call_arg(node.args[0].value)
+            else:
+                with self.delimit("[", "]"):
+                    self.interleave(lambda: self.write(", "), self.visit_call_arg, node.args)
+        for source in sources:
             self.write(", ")
             self.visit_call_arg(source)
         self.write(")")
@@ -2524,7 +2806,8 @@ class Transpiler(_Unparser):
         self.traverse(node.operands[0])
         self.write(")")
 
-    def traverse_iterable(self, node, *, allow_none=False):
+    @staticmethod
+    def iterable_adapter_type(node, *, unpacked=False):
         # An abstract Iterable may hide a dict (Map in JS). Keep its source
         # identity and acquire keys only at iteration, evaluating it once.
         function = analyzed_value_object(node.func) if isinstance(node, Call) else None
@@ -2542,14 +2825,22 @@ class Transpiler(_Unparser):
             # Check both function identity and receiver: union lookup may resolve
             # to its first member's builtin method even when an application arm
             # returns a dict. Mixed/unknown receivers still need acquisition.
-            self.traverse(node)
-            return
+            return None
         value_type = analyzed_value_type(node)
-        if abstract_iterable(value_type) or any(
-            isinstance(member, TypedDictClass) or isinstance(member, Class)
-            and member.container.scope.is_builtins and member.generic_name == "dict"
+        return value_type if Transpiler.needs_iterable_adapter(value_type, unpacked=unpacked) else None
+
+    @staticmethod
+    def needs_iterable_adapter(value_type, *, unpacked=False):
+        # Unpacking may bypass per-parameter type checks. An erased pack
+        # item can still be a mapping at runtime.
+        return abstract_iterable(value_type) or any(
+            isinstance(member, TypedDictClass) or is_builtin_class(member, "dict")
+            or unpacked and (is_builtin_class(member, "object") or isinstance(member, TypeVariableClass))
             for member in get_type_members(value_type)
-        ):
+        )
+
+    def traverse_iterable(self, node, *, allow_none=False):
+        if (value_type := self.iterable_adapter_type(node)) is not None:
             # Stream the expression in place so source-map coordinates still
             # track its real generated position (not a temporary buffer).
             prefix, suffix = iterable_source(
@@ -2786,7 +3077,8 @@ class Transpiler(_Unparser):
             self.write(getattr(node, "runtime_alias", node.id))
         elif exception_name := self.builtin_exception_name(value):
             self.write(exception_name)
-        elif node.id in {"super", "this"} and isinstance(value, Class):
+        elif (node.id == "this" and isinstance(value, Class)
+              or isinstance(node, Name) and node.lexical_super):
             self.write(node.id)
         elif isinstance(value, Class) and value.generic_types and is_native_for(value.py_obj, "js"):
             self.write("globalThis.", value.py_cls.__name__)
@@ -2956,9 +3248,15 @@ class Transpiler(_Unparser):
 
     def visit_While(self, node):
         completed = self.loop_else_flag(node)
-        self.fill("while ")
-        with self.delimit("(", ")"):
+        if bindings := self.loop_bindings.get(node):
+            # for-let gives closures a fresh binding even in the condition.
+            self.fill(f"for (let {bindings}; ")
             self.traverse(node.test)
+            self.write(";)")
+        else:
+            self.fill("while ")
+            with self.delimit("(", ")"):
+                self.traverse(node.test)
         self.loop_else_stack.append(completed)
         try:
             with self.block():
@@ -3115,6 +3413,8 @@ class Transpiler(_Unparser):
         self.loop_else_stack.append(completed)
         try:
             with self.block():
+                if bindings := self.loop_bindings.get(node):
+                    self.fill(f"let {bindings};")
                 self.traverse(node.body)
         finally:
             self.loop_else_stack.pop()
@@ -3154,6 +3454,8 @@ class Transpiler(_Unparser):
         self.loop_else_stack.append(completed)
         try:
             with self.block():
+                if bindings := self.loop_bindings.get(node):
+                    self.fill(f"let {bindings};")
                 self.fill("var ")
                 self.traverse(node.target)
                 self.write(f" = {index};")
@@ -3368,13 +3670,7 @@ class HydrateGenerator(ast.NodeVisitor):
     def visit_Expr(self, node: ast.Expr):
         if isinstance(node.value, ast.Call):
             func = node.value.func
-            if (
-                isinstance(func, Attribute)
-                and func.attr == "__init__"
-                and isinstance(func.value, Call)
-                and isinstance(func.value.func, Name)
-                and func.value.func.id == "super"
-            ):
+            if self.transpiler.is_super_member(func) and func.attr == "__init__":
                 self.fill("super._hydrate();")
                 return
             if isinstance(func, Attribute) and hydration_replays_call(func, self.elements):

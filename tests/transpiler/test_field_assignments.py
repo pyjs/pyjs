@@ -223,9 +223,9 @@ def test_subclass_write_does_not_narrow_later_field_reads(environment):
         def main() -> int:
             return Child().read()
     '''
-    with pytest.raises(CompilationError, match="Attribute 'value' is not defined on every member"):
-        with analyze_source(source, wrap=False, environment=environment):
-            pass
+    with analyze_source(source, wrap=False, environment=environment) as analysis:
+        receiver = "self.saved" if environment is None else "load_field(self, saved)"
+        assert f"$require_receiver({receiver}, 'value')" in analysis.types
 
 
 def test_class_declared_field_keeps_parent_alias_writes_in_javascript():

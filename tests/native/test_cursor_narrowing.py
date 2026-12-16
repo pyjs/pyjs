@@ -2,6 +2,8 @@
 
 import pytest
 
+from pyjs.analysis.diagnostics import CompilationError
+from pyjs.native.llvm import transpile_llvm
 from pyjs.tooling.llvm import LLVM
 
 
@@ -105,6 +107,7 @@ def main() -> str:
     result = inspect(first) + ";" + inspect(second)
     if isinstance(holder.value, Derived):
         gc_collect()
+        assert isinstance(holder.value, Derived)
         holder.value.position += 3
         result += ";field:" + str(holder.value.position)
     other: Iterator[ITEM] = Other()
@@ -122,9 +125,7 @@ def main() -> str:
 @pytest.mark.parametrize("optimize", [0, 2])
 @pytest.mark.parametrize("replacement", ["iter([1, 2])", "None"])
 def test_cursor_narrowing_rechecks_rebound_field(tmp_path, optimize, replacement):
-    # CPython raises AttributeError here; native's existing stale-flow contract
-    # is a checked TypeError. Both are safe failures, not object-layout reads.
-    comparison = LLVM().assert_matches_python('''
+    source = '''
 from collections.abc import Iterator
 from pyjs.native import gc_collect
 class Cursor:
@@ -144,11 +145,15 @@ def main() -> str:
     holder = Holder(Cursor())
     if isinstance(holder.value, Cursor):
         replace(holder)
-        try:
+        if isinstance(holder.value, Cursor):
             return str(holder.value.position)
-        except (TypeError, AttributeError):
-            return "safe"
+        return "safe"
     return "missed"
-'''.replace("REPLACEMENT", replacement), directory=tmp_path,
-        optimize=optimize, sanitizers=("address", "undefined"))
+'''.replace("REPLACEMENT", replacement)
+    unchecked = source.replace("        if isinstance(holder.value, Cursor):", "        if True:")
+    with pytest.raises(CompilationError, match="position"):
+        transpile_llvm(unchecked)
+    comparison = LLVM().assert_matches_python(source, directory=tmp_path,
+                                              optimize=optimize, sanitizers=("address", "undefined"))
+    assert comparison.native.stdout == "safe"
     assert comparison.native.stderr == ""

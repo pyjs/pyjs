@@ -40,6 +40,7 @@ from pyjs.analysis.objects import (
 )
 from pyjs.analysis.objects import (
     ChainedCompare,
+    CheckedReceiver,
     Class,
     EvaluateOnce,
     Function,
@@ -1268,7 +1269,7 @@ class JVMEmitter:
         )
 
     def refine_reference(self, node, actual: str, expected: str) -> str:
-        if (isinstance(node, ast.Name) and _is_reference_descriptor(actual)
+        if (isinstance(node, (ast.Name, FieldLoad)) and _is_reference_descriptor(actual)
                 and _is_reference_descriptor(expected)
                 and not self.compatible(actual, expected)
                 and self.compatible(expected, actual)
@@ -1280,8 +1281,7 @@ class JVMEmitter:
                          or is_builtin_class(narrowed, "str"))
                     and self.compatible(self.value_type(narrowed), expected)):
                 # Only a consumer requiring a narrower JVM descriptor needs a
-                # cast. A copied field refinement may be stale even on a Name;
-                # it must not add a cast to an already base-compatible use.
+                # cast. A wider consumer still uses the declared storage.
                 self.checkcast(expected)
                 return expected
         return actual
@@ -1302,6 +1302,52 @@ class JVMEmitter:
                     return inherited
             owner = self.classes[owner].base
         return target
+
+    def union_call(self, node, domain, targets, leading_argument):
+        # Keep the receiver on the stack and bind arguments on the selected arm.
+        done = self.new_label("union.done")
+        result = self.expression_type(node)
+        # Operator resolution merges identical targets across operand pairs;
+        # its calls always supply the sole positional argument.
+        if getattr(node, "operator", None) is not None:
+            arms = ((target.cls, target) for target in dict.fromkeys(targets))
+        else:
+            arms = zip(domain.types, targets, strict=True)
+        for member, target in arms:
+            if (member not in self.classes or target not in self.functions or target.cls not in self.classes
+                    or target.is_static or target.is_property):
+                raise JVMUnsupported("JVM union dispatch requires application instance methods", node)
+            following = self.new_label("union.next")
+            # An inherited declaration can have siblings outside this union.
+            # Test and validate the arm, but invoke the declaring class.
+            owner = self.class_name(member)
+            self.code.emit(0x59)
+            self.code.emit(0xC1, self.class_file.constants.class_(owner).to_bytes(2, "big"))
+            self.code.branch(0x99, following)
+            receiver = self.class_descriptor(member)
+            self.checkcast(receiver)
+            semantic = self.invoke_application(node, target, receiver, leading_argument)
+            if not self.compatible(semantic, result):
+                raise JVMUnsupported("JVM union methods have incompatible result storage", node)
+            self.code.branch(0xA7, done)
+            self.code.mark(following)
+        self.code.emit(0x57)
+        self.throw_python("TypeError", "receiver is outside the declared union")
+        self.code.mark(done)
+        return result
+
+    def invoke_application(self, node, target, receiver_type, leading_argument, *, is_super=False):
+        if not is_super:
+            self.validate_virtual_arguments(node, target, receiver_type)
+        self.application_arguments(node, target, leading_argument)
+        reference = self.class_file.method_reference(
+            self.class_name(target.cls), self.function_name(target), self.descriptor(target),
+        )
+        self.code.emit(0xB7 if is_super else 0xB6, reference.to_bytes(2, "big"))
+        semantic = self.function_return_type(target)
+        storage = _numeric_descriptor(target.return_numeric_format) or semantic
+        self.convert_abi_result(storage, semantic, target.return_numeric_format)
+        return semantic
 
     def expression(self, node, *, expected: str | None = None) -> str:
         result = self._expression(node)
@@ -1420,6 +1466,15 @@ class JVMEmitter:
         if isinstance(node, StaticCast):
             source = self.expression(node.value)
             target = self.expression_type(node)
+            if isinstance(node, CheckedReceiver) and _is_reference_descriptor(source):
+                present = self.new_label("attribute.present")
+                self.code.emit(0x59)
+                self.code.branch(0xC7, present)
+                self.code.emit(0x57)
+                self.throw_python("AttributeError", node.message)
+                self.code.mark(present)
+                if source == target:
+                    return target
             if SCALAR_BOXES.get(target) == source:
                 return unbox_scalar(self.code, self.class_file, source)
             if source == "Ljava/lang/Object;" and target in {"J", "Z", "D"}:
@@ -1908,6 +1963,8 @@ class JVMEmitter:
             list_type = analyzed_value_type(node.args[0])
             if isinstance(list_type, LiteralClass):
                 list_type = list_type.super
+            if isinstance(list_type, UnionType):
+                raise JVMUnsupported("JVM len requires narrowing the union argument first", node)
             if list_type.generic_name == "tuple" and list_type.tuple_variadic:
                 self.expression(node.args[0])
                 self.code.emit(0xBE)
@@ -2325,32 +2382,21 @@ class JVMEmitter:
                 if not is_super:
                     target = self.virtual_target(target, receiver_type)
                 expected_receiver = self.class_descriptor(target.cls)
+                if not is_super and (targets := getattr(node.func, "union_functions", ())):
+                    # The shared storage descriptor can be a wider superclass.
+                    # A keyword or omitted argument needs the actual domains.
+                    if (not self.compatible(receiver_type, expected_receiver)
+                            or self.needs_virtual_binding(node, target)
+                            and isinstance(semantic_receiver, UnionType)
+                            and all(member in self.classes for member in semantic_receiver.types)):
+                        return self.union_call(node, semantic_receiver, targets, leading_argument)
                 receiver_type = self.refine_reference(node.func.value, receiver_type, expected_receiver)
                 if not self.compatible(receiver_type, expected_receiver):
                     raise JVMUnsupported(
                         f"JVM call to {target.name} has incompatible arguments",
                         node,
                     )
-                if not is_super:
-                    self.validate_virtual_arguments(node, target, receiver_type)
-                self.application_arguments(node, target, leading_argument)
-                reference = self.class_file.method_reference(
-                    self.class_name(target.cls),
-                    self.function_name(target),
-                    self.descriptor(target),
-                )
-                self.code.emit(
-                    0xB7 if is_super else 0xB6,
-                    reference.to_bytes(2, "big"),
-                )
-                semantic = self.function_return_type(target)
-                storage = _numeric_descriptor(target.return_numeric_format) or semantic
-                self.convert_abi_result(
-                    storage,
-                    semantic,
-                    target.return_numeric_format,
-                )
-                return semantic
+                return self.invoke_application(node, target, receiver_type, leading_argument, is_super=is_super)
             if isinstance(semantic_receiver, Class) and semantic_receiver.generic_name == "dict":
                 return self.dictionary_call(
                     node,
@@ -4185,8 +4231,11 @@ class JVMEmitter:
             and not isinstance(node.operand.value, bool)
         )
 
+    def needs_virtual_binding(self, node, function):
+        return bool(node.keywords) or len(node.args) != len(self.application_parameters(function))
+
     def validate_virtual_arguments(self, node, function, receiver: str):
-        if not node.keywords and len(node.args) == len(self.application_parameters(function)):
+        if not self.needs_virtual_binding(node, function):
             return
         supplied = {id(value) for value in node.args}
         supplied.update(id(keyword.value) for keyword in node.keywords)

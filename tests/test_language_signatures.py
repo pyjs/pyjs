@@ -232,15 +232,19 @@ def example(callback: Callable[[str, int], bool]):
     assert item['activeParameter'] == 1
 
 
-def test_loop_invalidation_does_not_publish_provisional_signature(tmp_path):
-    result = query(tmp_path, '''from pyjs import js
+LOOP_CALLS = ['value.replace(§"a", "b")', 'value.replace(§)', 'result = value.replace(§)\n        print(result)']
+
+
+@pytest.mark.parametrize('call', LOOP_CALLS)
+def test_loop_invalidation_does_not_publish_provisional_signature(tmp_path, call):
+    result = query(tmp_path, f'''from pyjs import js
 @js
-def example(value: str | None, enabled: bool):
-    if value is None:
+def example(value: str | int, enabled: bool):
+    if not isinstance(value, str):
         return
     while enabled:
-        value.replace(§"a", "b")
-        value = None
+        {call}
+        value = 42
 ''')
     assert result['status'] == 'error', result
     assert result['signatures'] == []
@@ -367,18 +371,18 @@ def example():
     assert sentinel.read_text() == 'x'
 
 
-def test_incomplete_method_still_checks_loop_flow(tmp_path):
-    result = query(tmp_path, '''from pyjs import js
+@pytest.mark.parametrize('call', LOOP_CALLS)
+def test_nullable_method_keeps_signature_after_loop_widening(tmp_path, call):
+    result = query(tmp_path, f'''from pyjs import js
 @js
 def example(value: str | None, enabled: bool):
     if value is None:
         return
     while enabled:
-        value.replace(§)
+        {call}
         value = None
 ''')
-    assert result['status'] == 'error', result
-    assert result['signatures'] == []
+    assert signature(result)['label'] == 'value.replace(old: str, new: str, count: int = -1) -> str'
 
 
 def test_incomplete_assignment_uses_the_known_result_type(tmp_path):
@@ -436,21 +440,6 @@ def outer(value: str) -> int:
 ''' + async_word + '''def example():
     return ''' + expression + '\n')
     assert signature(result)['label'] == 'render(value: int) -> str'
-
-
-def test_assigned_incomplete_call_still_checks_loop_flow(tmp_path):
-    result = query(tmp_path, '''from pyjs import js
-@js
-def example(value: str | None, enabled: bool):
-    if value is None:
-        return
-    while enabled:
-        result = value.replace(§)
-        value = None
-        print(result)
-''')
-    assert result['status'] == 'error', result
-    assert result['signatures'] == []
 
 
 def test_incomplete_constructor_can_supply_known_instance_fields(tmp_path):

@@ -40,8 +40,9 @@ def test_successive_nullable_dom_guards_keep_wrappers_and_fields(tmp_path, optim
                 return "empty"
             if isinstance(holder.value, str):
                 return holder.value.upper()
+            element = holder.value
             gc_collect()
-            return render_html(holder.value)
+            return render_html(element)
 
         def main() -> str:
             gc_set_threshold(1)

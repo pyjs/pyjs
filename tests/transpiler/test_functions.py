@@ -1,7 +1,9 @@
+from itertools import product
+
 import pytest
 
 from pyjs.analysis.diagnostics import CompilationError
-from pyjs.javascript.transpiler import bundle_import
+from pyjs.javascript.transpiler import Transpiler, bundle_import
 from pyjs.testing.helpers import (
     aat,
     ad,
@@ -12,6 +14,27 @@ from pyjs.testing.helpers import (
     at,
     diagnostic_text,
 )
+
+
+def test_mapping_slot_bounds_match_concrete_pack_expansions():
+    # Enumerate small valid calls independently of the emitter's bounds.
+    # Mark each source as the only possible mapping, including a whole pack.
+    for size in range(1, 5):
+        for spreads in product((False, True), repeat=size):
+            expansions = []
+            for widths in product(*(range(5) if spread else (1,) for spread in spreads)):
+                if sum(widths) <= 4:
+                    expansions.append([i for i, width in enumerate(widths) for _ in range(width)])
+            for minimum in range(5):
+                for maximum in range(minimum, 5):
+                    calls = [call for call in expansions if minimum <= len(call) <= maximum]
+                    if not calls:
+                        continue
+                    for source in range(size):
+                        operands = [(spread, i == source) for i, spread in enumerate(spreads)]
+                        for slot in range(maximum):
+                            expected = any(slot < len(call) and call[slot] == source for call in calls)
+                            assert Transpiler.mapping_reaches_slot(operands, {slot}, minimum, maximum) == expected
 
 
 def test_virtual_override_defaulted_operand_abi():
@@ -71,6 +94,65 @@ def test_virtual_override_defaulted_operand_abi():
     ''')
 
 
+def test_only_dynamic_class_lookup_adapts_override_arguments():
+    assert_module_analysis_transpile('''
+        from pyjs import js
+        @js
+        class Base:
+            @classmethod
+            def check(cls) -> int:
+                return cls.compute(2) + Base.compute(3)
+            @classmethod
+            def compute(cls, n: int) -> int:
+                return n
+        @js
+        class Child(Base):
+            @classmethod
+            def compute(cls, n: int = 5) -> int:
+                return super().compute(n)
+        def main() -> int:
+            return Child.check()
+    ''', '''
+        class Base:
+
+            def check() -> int:
+                return this.[Base]compute(2).[int]__add__!(Base.[Base]compute(3))
+
+            def compute(n: int) -> int:
+                return n
+
+        class Child(Base):
+
+            def compute(n: int=5) -> int:
+                return super().[Base]compute(n)
+
+        def main() -> int:
+            return Child.[Base]check()
+    ''', '''
+        export class Base {
+
+            static check() {
+                return (($method0, $argument1) => $method0.length === 0 ? $method0({['n']: $argument1}) : $method0($argument1))(this.compute.bind(this), 2) + Base.compute(3);
+            }
+
+            static compute(n) {
+                return n;
+            }
+        }
+
+        export class Child extends Base {
+
+            static compute({ n=5} = {}) {
+                return super.compute(n);
+            }
+        }
+
+        export function main() {
+            return Child.check();
+        }
+    ''')
+
+
 def test_virtual_override_unused_defaults_preserve_direct_emission():
     assert_module_analysis_transpile('''
         from pyjs import js
@@ -92,6 +174,9 @@ def test_virtual_override_unused_defaults_preserve_direct_emission():
             print(update(Base()))
             print(update(Extra()))
             print(reordered(Extra()))
+            base = Base()
+            print(base.total(first=1, second=2))
+            print(base.total(second=2, first=1))
     ''', '''
         class Base:
 
@@ -113,6 +198,9 @@ def test_virtual_override_unused_defaults_preserve_direct_emission():
             print(update(Base()))
             print(update(Extra()))
             print(reordered(Extra()))
+            base: Base = Base()
+            print(base.[Base]total(first=1, second=2))
+            print(base.[Base]total(second=2, first=1))
     ''', '''
         export class Base {
 
@@ -140,6 +228,9 @@ def test_virtual_override_unused_defaults_preserve_direct_emission():
             console.log(update(new Base()));
             console.log(update(new Extra()));
             console.log(reordered(new Extra()));
+            var base = new Base();
+            console.log(base.total(1, {second: 2}));
+            console.log((($method3, $argument4, $argument5) => $method3($argument5, {['second']: $argument4}))(base.total.bind(base), 2, 1));
         }
     ''')
 
