@@ -1,5 +1,6 @@
 """A field proof belongs to a particular read of a particular receiver."""
 
+import sys
 from textwrap import indent
 
 import pytest
@@ -157,6 +158,30 @@ def main() -> int:
     analyze_source(source.replace("super()", "Base()"), wrap=False, environment=environment)
     with pytest.raises(CompilationError, match="share"):
         analyze_source(source, wrap=False, environment=environment)
+
+
+@pytest.mark.parametrize("environment", [JVM_ENVIRONMENT, NATIVE_ENVIRONMENT, WEBASSEMBLY_ENVIRONMENT])
+def test_qualified_constructors_and_field_guards(environment, tmp_path, monkeypatch):
+    name = "field_flow_constructors"
+    (tmp_path / f"{name}.py").write_text("""
+from collections.abc import Callable
+
+class Plain:
+    pass
+
+class Run:
+    def __init__(self, action: Callable[[], None]):
+        action()
+""")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    source = f"import {name} as module\n" + guarded("module.Plain()\nreturn box.item.share()")
+    try:
+        analyze_source(source, wrap=False, environment=environment)
+        with pytest.raises(CompilationError, match="share"):
+            analyze_source(source.replace("module.Plain()", "module.Run(box.replace)"),
+                           wrap=False, environment=environment)
+    finally:
+        sys.modules.pop(name, None)
 
 
 @pytest.mark.parametrize("environment", ENVIRONMENTS)

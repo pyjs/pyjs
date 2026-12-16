@@ -12,7 +12,7 @@ from .evaluation_order import (
     dictionary_literal_groups,
     set_literal_prefix,
 )
-from .objects import Class, Function, Instance, LiteralClass, LocalScope
+from .objects import Attribute, Class, Function, Instance, LiteralClass, LocalScope
 from .type_relations import establishes_narrowing, get_type_members, is_builtin_class
 from .value_representation import analyzed_value_object
 
@@ -512,8 +512,9 @@ class FieldFlow(ast.NodeVisitor):
                 self.effects[node] = ()
                 if node in self.truth_tests:
                     self.effects[self.truth_tests[node]] = ()
-            elif (isinstance(func, Class) and func.py_cls.__init__ is object.__init__
-                  and self.exact_class(node) is func):
+            elif (fresh_class(func) and func.py_cls.__init__ is object.__init__
+                  and (self.exact_class(node) is func
+                       or isinstance(result.func, Attribute) and result.func.module_import_alias is not None)):
                 self.effects[node] = ()
             elif is_builtin_class(func, "range") and all(map(scalar, result.args)):
                 self.effects[node] = ()
