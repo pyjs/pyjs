@@ -887,6 +887,50 @@ def test_browser_ignores_terminal_override_on_a_distinct_exact_receiver(statemen
         compile_source(source.replace(statement, statement.replace("alias", "label")), filename="label.py")
 
 
+@pytest.mark.parametrize("entry,origin", [
+    ("Terminal().show()", "super().identity()"),
+    ("Terminal.create()", "cls()"),
+])
+def test_print_keeps_terminal_override_on_an_inherited_receiver(tmp_path, entry, origin):
+    source = dedent(f'''\
+        from pyjs import js
+
+        @js
+        class Label:
+            def identity(self) -> "Label":
+                return self
+            def __str__(self) -> str:
+                return 'base'
+            @classmethod
+            def create(cls) -> None:
+                alias = cls()
+                print(alias)
+
+        @js
+        class Terminal(Label):
+            def __str__(self) -> str:
+                return input()
+            def show(self) -> None:
+                alias = super().identity()
+                print(alias)
+
+        def main():
+            {entry}
+
+        if __name__ == "__main__":
+            main()
+    ''')
+    with pytest.raises(CompilationError, match="input.*terminal") as error:
+        compile_source(source, filename="labels.py")
+    assert "Terminal.__str__ -> input" in error.value.diagnostic.help[0]
+    with compile_source(source.replace(origin, "Label()"), filename="labels.py") as web:
+        assert "node:fs" not in web.javascript
+    script = tmp_path / "labels.py"
+    script.write_text(source)
+    result = run(command("js", str(script)), b"child\n")
+    assert (result.returncode, result.stdout, result.stderr) == (0, b"child\n", b"")
+
+
 @pytest.mark.parametrize("arguments", ["alias, value", "value, alias", "alias, [value]"])
 def test_exact_print_argument_does_not_hide_other_arguments_protocols(arguments):
     source = dedent(f'''\
