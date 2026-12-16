@@ -2531,6 +2531,20 @@ class LambdaScope(LocalScope):
     pass
 
 
+class ComprehensionLoopScope(LocalScope):
+    def __init__(self, parent, comprehension):
+        super().__init__(parent)
+        self.comprehension = comprehension
+
+    def search(self, name):
+        # Only an expression resolving this binding observes the back edge.
+        # A nested target or parameter may hide it; lookup() also serves
+        # bookkeeping for stores and does not count as a read.
+        if name in self.names:
+            self.comprehension.shared.add(name)
+        return super().search(name)
+
+
 class ComprehensionScope(LocalScope):
     def __init__(self, parent, expression, resolve):
         super().__init__(parent)
@@ -2542,11 +2556,6 @@ class ComprehensionScope(LocalScope):
         if name not in self.names and self.resolve is not None:
             self.resolve(name)
         return super().search(name)
-
-    def lookup(self, name):
-        if name not in self.names and self.resolve is not None:
-            self.resolve(name)
-        return super().lookup(name)
 
 
 def flow_source_site(statement):
@@ -15291,23 +15300,17 @@ class InferenceVisitor(ast.NodeVisitor):
         return visitor
 
     @staticmethod
-    def comprehension_back_edges(clauses, writes):
-        # A target's filters and the following iterable execute inside its
-        # loop. Either can read a value left by an inner assignment. The
-        # current iterable, however, runs only once on entry to this loop.
+    def comprehension_back_edges(writes):
+        # A target assigned on both sides of a loop can carry a previous
+        # iteration's value into that loop. A fresh target shadows it.
         carried = [set() for _ in writes]
         last = {}
         for index, names in enumerate(writes):
             for name in names:
                 start = last.get(name, index) + 1
                 last[name] = index
-                for step in range(index - 1, start - 1, -1):
-                    reads = (*clauses[step].ifs, clauses[step + 1].iter)
-                    if any(isinstance(part, ast.Name) and part.id == name
-                           for read in reads for part in ast.walk(read)):
-                        for loop in range(start, step + 1):
-                            carried[loop].add(name)
-                        break
+                for loop in range(start, index):
+                    carried[loop].add(name)
         return carried
 
     def comprehension_loop_entry(self, scope, written):
@@ -15323,14 +15326,13 @@ class InferenceVisitor(ast.NodeVisitor):
                 root = name.partition(".")[0]
                 if root in written and name not in resets and isinstance(binding, Instance):
                     resets[name] = binding.storage_declaration
-                    scope.shared.add(root)
             current = current.parent
         if not resets:
             return self
-        visitor = self.child_visitor(LocalScope(self.scope))
+        entry = ComprehensionLoopScope(self.scope, scope)
         for name, declaration in resets.items():
-            visitor.scope.add(declaration, name)
-        return visitor
+            entry.add(declaration, name)
+        return self.child_visitor(LocalScope(entry))
 
     def analyze_comprehension_generators(self, node):
         visitor = self.comprehension_visitor()
@@ -15348,7 +15350,7 @@ class InferenceVisitor(ast.NodeVisitor):
         iter_node = visitor.mapping_keys_iterable(visitor.visit(outer))
         outer_source = iter_node, visitor.require_iterable(outer, iter_node)
         writes = [visitor.statement_writes(generator.target) for generator in node.generators]
-        carried = self.comprehension_back_edges(node.generators, writes)
+        carried = self.comprehension_back_edges(writes)
         targets = {}
         for index, names in enumerate(writes):
             for name in names:
@@ -15369,6 +15371,27 @@ class InferenceVisitor(ast.NodeVisitor):
             resolving.remove(index)
             return value, reader.require_iterable(expression, value)
 
+        def bind(reader, index, protocol):
+            self.bind_comprehension_target(reader, node.generators[index].target,
+                                           protocol.item_type, protocol.item_representation)
+
+        def prerequisites(later):
+            # A forward declaration needs only the writes feeding its
+            # iterable. This is a work filter; lexical lookup below decides
+            # whether any of those names actually refer to shared cells.
+            def reads(index):
+                return {part.id for part in ast.walk(node.generators[index].iter)
+                        if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Load)}
+
+            needed = reads(later)
+            steps = set()
+            for step in range(later - 1, entered, -1):
+                if step not in resolving and needed.intersection(writes[step]):
+                    steps.add(step)
+                    needed.difference_update(writes[step])
+                    needed.update(reads(step))
+            return steps
+
         def resolve(name):
             if name in targets:
                 later = targets[name]
@@ -15379,17 +15402,27 @@ class InferenceVisitor(ast.NodeVisitor):
                     reader = visitor.child_visitor(LocalScope(visitor.scope))
                     if isinstance(node, ast.GeneratorExp):
                         reader.deferred = visitor.scope, node
-                    pending = set()
+                    # Infer through intervening writes in an isolated scope.
+                    # The iterable containing this read may still be in
+                    # progress. Only its existing storage is known then.
+                    steps = prerequisites(later)
                     for step in range(entered + 1, later):
-                        pending.update(carried[step] | writes[step])
-                    reader = reader.comprehension_loop_entry(comprehension_scope, pending)
+                        if step not in steps:
+                            reader = reader.comprehension_loop_entry(comprehension_scope,
+                                                                     carried[step] | writes[step])
+                            continue
+                        _, intermediate = source(step, reader)
+                        reader = reader.comprehension_loop_entry(comprehension_scope, carried[step])
+                        reader = reader.invalidate_written_narrowings([node.generators[step].target])
+                        bind(reader, step, intermediate)
                 _, protocol = source(later, reader)
                 comprehension_scope.shared.add(name)
-                self.bind_comprehension_target(target_visitor, node.generators[later].target,
-                                               protocol.item_type, protocol.item_representation)
+                # Unpacking must not install siblings before the real write.
+                projection = visitor.child_visitor(LocalScope(comprehension_scope))
+                bind(projection, later, protocol)
+                comprehension_scope.add(projection.scope.names[name])
 
         visitor.scope = comprehension_scope = ComprehensionScope(self.scope, node, resolve)
-        target_visitor = visitor
         if isinstance(node, ast.GeneratorExp):
             # The outer iterable was evaluated above, in the enclosing scope.
             # Only the remaining clauses/body execute after construction.
@@ -15405,12 +15438,7 @@ class InferenceVisitor(ast.NodeVisitor):
             # next item then invalidates both that name and its field proofs.
             visitor = visitor.comprehension_loop_entry(comprehension_scope, carried[index])
             visitor = visitor.invalidate_written_narrowings([generator_node.target])
-            self.bind_comprehension_target(
-                visitor,
-                generator_node.target,
-                protocol.item_type,
-                protocol.item_representation,
-            )
+            bind(visitor, index, protocol)
             target = visitor.visit(generator_node.target)
             entered = index
             conditions = []

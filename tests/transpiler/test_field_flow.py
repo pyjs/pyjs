@@ -492,6 +492,20 @@ def main(item: Published | Draft) -> int:
         assert "share" in analysis.types
 
 
+@pytest.mark.parametrize("clause", [
+    "if [x for z in [1]]",
+    "if [x for x in [x]]",
+    "if (lambda: x)",
+])
+def test_comprehension_read_of_changing_layout_requires_compatible_storage(clause):
+    source = f'''
+def main() -> int:
+    return len([x for x in [1] for i in [1, 2] {clause} for x in ["done"]])
+'''
+    with pytest.raises(CompilationError, match="targets cannot change type or representation"):
+        analyze_source(source, wrap=False, environment=JS_ENVIRONMENT)
+
+
 def test_repeated_comprehension_cell_cannot_hide_an_incompatible_write():
     source = SOURCE + '''
 def main() -> int:

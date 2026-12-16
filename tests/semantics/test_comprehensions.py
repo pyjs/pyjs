@@ -37,6 +37,38 @@ def test_forward_lookup_keeps_the_previous_item_and_evaluates_the_source_once():
     ''')
 
 
+def test_comprehension_shadowing_and_forward_reads_do_not_share_unrelated_targets():
+    assert_semantics('''
+        print([x for x in [1] for i in [1, 2] if [1 for x in [1]] for x in ["done"]])
+        print([x for x in [1] for i in [1, 2] if any(x > 0 for x in [1]) for x in ["done"]])
+        print([x for x in [1] for i in [1, 2] for y in [x for x in [1]] for x in ["done"]])
+        print([later for i, x in enumerate([1, 2]) if i == 0 or later == 9
+               for x in ["done"] for later in [9]])
+        print([later for i, x in enumerate([1, 2])
+               for x in (["done"] if i == 0 or later == 9 else ["no"]) for later in [9]])
+        print([later for i in [0, 1] if i == 0 or later == 9
+               for x in ([1] if i == 0 or later == 9 else [2]) for later in [9]])
+        items: list[str | None] = ["done", None]
+        print([later for i in [0, 1] if i == 0 or later == 9 for x in items if x is not None
+               for y in [x.upper()] for later in [9]])
+    ''')
+
+
+def test_forward_capture_uses_the_assignment_preceding_its_source():
+    assert_semantics('''
+        from typing import Callable
+        from pyjs import js
+        @js
+        def save(reads: list[Callable[[], str]], read: Callable[[], str]) -> bool:
+            reads.append(read)
+            return True
+        reads: list[Callable[[], str]] = []
+        print([later for x in [1] if save(reads, lambda: later.upper())
+               for x in ["done"] for later in [x]])
+        print(reads[0]())
+    ''')
+
+
 def test_reused_comprehension_target_has_one_local_cell():
     assert_semantics('''
         from typing import Callable
