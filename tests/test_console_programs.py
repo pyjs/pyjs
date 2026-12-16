@@ -1196,6 +1196,30 @@ def test_deferred_local_observes_replacement_and_its_host(tmp_path, capture, inv
 
 @pytest.mark.parametrize("body, prefix", [
     ("""\
+        values: list[First | Second] = [First()]
+        replacements: list[First | Second] = [Second()]
+        read = (old for item in values if isinstance(item, First)
+                for i in [1, 2] for old, item in [(item, replacements[0])])
+        print(next(read))
+        print(next(read))
+    """, [b"first"]),
+    ("""\
+        values: list[First | Second] = [First()]
+        replacements: list[First | Second] = [Second()]
+        read = [old for item in values if isinstance(item, First)
+                for i in [1, 2] for old in [item] for item in replacements]
+        print(read[0])
+        print(read[1])
+    """, [b"first"]),
+    ("""\
+        item: First | Second = First()
+        read = (later for a in [1] if isinstance(item, First)
+                if a == 1 or isinstance(later, First) for i in [1, 2] for later in [item])
+        print(next(read))
+        item = Second()
+        print(next(read))
+    """, [b"first"]),
+    ("""\
         item: First | Second = First()
         read = (item for _ in [1] if isinstance(item, First) for i in [1, 2])
         print(next(read))

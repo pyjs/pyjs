@@ -2910,7 +2910,7 @@ class Transpiler(_Unparser):
             self.traverse(node)
 
     def visit_ListComp(self, node):
-        if node.captured_target or len(node.generators) > 1 or not isinstance(
+        if node.shared_target or len(node.generators) > 1 or not isinstance(
             node.generators[0].target, ast.Name
         ):
             self.visit_expanded_comprehension(node, "[]", "push")
@@ -2961,7 +2961,7 @@ class Transpiler(_Unparser):
         targets = [target for generator in node.generators for target in ast.walk(generator.target)
                    if isinstance(target, ast.Name)]
         bindings = {target.id: target for target in targets}
-        shared = node.captured_target or len(bindings) != len(targets)
+        shared = node.shared_target or len(bindings) != len(targets)
         if shared:
             # Closures see the same cell across iterations. Repeated targets
             # also read that cell in the inner source, e.g. for x in [x].

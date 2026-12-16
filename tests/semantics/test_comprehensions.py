@@ -23,6 +23,20 @@ def test_comprehension_callbacks_see_the_last_target_of_their_own_evaluation():
     ''')
 
 
+def test_forward_lookup_keeps_the_previous_item_and_evaluates_the_source_once():
+    assert_semantics('''
+        from pyjs import js
+        @js
+        def source(events: list[int], index: int) -> list[int]:
+            events.append(index)
+            return [index + 1]
+        events: list[int] = []
+        later = 100
+        result = [later for i in [0, 1, 2] if i == 0 or later == i for later in source(events, i)]
+        print(result, events, later)
+    ''')
+
+
 def test_reused_comprehension_target_has_one_local_cell():
     assert_semantics('''
         from typing import Callable
@@ -38,6 +52,8 @@ def test_reused_comprehension_target_has_one_local_cell():
         for item in values:
             print(item)
         print(value)
+        # The second write always precedes the read, even on a back edge.
+        print([value for value in [1] for i in [1, 2] for value in ["done"]])
     ''')
 
 

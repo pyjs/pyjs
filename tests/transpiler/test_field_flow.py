@@ -508,6 +508,46 @@ def main() -> int:
         assert "share" in analysis.types
 
 
+@pytest.mark.parametrize("clauses, accepted", [
+    ("if isinstance(item, Published) for i in [1, 2] for copy in [item] for item in items", False),
+    ("if isinstance(item, Published) for i in [1, 2] for copy in [item] for other in items", True),
+    ("for i in [1, 2] if isinstance(item, Published) for copy in [item] for item in items", True),
+])
+def test_comprehension_guard_must_hold_on_every_iteration(clauses, accepted):
+    source = SOURCE + f'''
+def main(items: list[Published | Draft]) -> int:
+    item = "outer"
+    reads = [copy.share() for item in items {clauses}]
+    return len(reads)
+'''
+    if accepted:
+        with analyze_source(source, wrap=False, environment=JS_ENVIRONMENT) as analysis:
+            assert "share" in analysis.types
+    else:
+        with pytest.raises(CompilationError, match="share"):
+            analyze_source(source, wrap=False, environment=JS_ENVIRONMENT)
+
+
+@pytest.mark.parametrize("clauses", [
+    "if save(lambda: later.share()) for item in items",
+    "for item in (items if save(lambda: later.share()) else items)",
+    "for i in ([1, 2] if save(lambda: later.share()) else [3]) for item in items",
+])
+def test_comprehension_forward_capture_observes_intervening_assignment(clauses):
+    source = "from collections.abc import Callable\n" + SOURCE + f'''
+@js
+def save(read: Callable[[], int]) -> bool:
+    return True
+
+def main(items: list[Published | Draft]) -> int:
+    reads = [later for item in items if isinstance(item, Published)
+             {clauses} for later in [item]]
+    return len(reads)
+'''
+    with pytest.raises(CompilationError, match="share"):
+        analyze_source(source, wrap=False, environment=JS_ENVIRONMENT)
+
+
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
 def test_captured_value_does_not_depend_on_later_writes(environment):
     source = guarded("item = box.item\nbox.replace()\nreturn item.share()")
