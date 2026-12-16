@@ -1194,6 +1194,35 @@ def test_deferred_local_observes_replacement_and_its_host(tmp_path, capture, inv
         assert "second>" not in web.javascript
 
 
+@pytest.mark.parametrize("body, prefix", [
+    ("""\
+        item: First | Second = First()
+        read = (item for _ in [1] if isinstance(item, First) for i in [1, 2])
+        print(next(read))
+        item = Second()
+        print(next(read))
+    """, [b"first"]),
+    *[(
+        f"""\
+        values: list[First | Second] = [First(), Second()]
+        reads = [lambda: item for item in values {inner}if isinstance(item, First)]
+        print(reads[0]())
+        """, []
+    ) for inner in ("", "for item in [item] ")],
+])
+def test_resumed_comprehension_reads_the_current_cell(tmp_path, body, prefix):
+    script = callback_script(tmp_path, 'def main() -> None:\n' + indent(dedent(body), "    ") +
+                             '    print(input("next>"))\n')
+    for argv in ([sys.executable, str(script)], command("js", str(script))):
+        result = run(argv, b"A\nB\n")
+        assert (result.returncode, result.stdout.splitlines(), result.stderr) == (
+            0, [*prefix, b"second>A", b"next>B"], b"",
+        )
+    with pytest.raises(CompilationError, match="input.*terminal") as error:
+        compile_source(script.read_text().split('print(input("next>"))')[0])
+    assert "Second.__str__ -> input" in error.value.diagnostic.help[0]
+
+
 @pytest.mark.parametrize("capture, before, after", [
     ("later = lambda: read()", "later()", "later()"),
     ("later = (read for i in [1])", "pass", "next(later)()"),

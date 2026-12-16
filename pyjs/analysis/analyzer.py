@@ -2527,10 +2527,16 @@ def without_docstring(statements: list[ast.stmt]) -> list[ast.stmt]:
     return statements
 
 
+class LambdaScope(LocalScope):
+    pass
+
+
 class ComprehensionScope(LocalScope):
-    def __init__(self, parent, resolve):
+    def __init__(self, parent, expression, resolve):
         super().__init__(parent)
+        self.expression = expression
         self.resolve = resolve
+        self.captured = set()
 
     def search(self, name):
         if name not in self.names and self.resolve is not None:
@@ -6222,11 +6228,26 @@ class InferenceVisitor(ast.NodeVisitor):
 
     def deferred_binding(self, binding):
         declaration = binding.storage_declaration
+        if not self.captured_binding(declaration):
+            return binding
+        _, expression = self.deferred
+        scope = declaration.scope
+        while type(scope) is LocalScope:
+            scope = scope.parent
+        if isinstance(scope, LambdaScope):
+            # A parameter is local to this invocation; an enclosing function's
+            # assignments to the same spelling cannot replace it.
+            return binding
+        if isinstance(scope, ComprehensionScope):
+            if scope.expression is expression:
+                return binding
+            # The next iteration writes this cell even if its filter fails.
+            scope.captured.add(declaration.name)
+            return declaration if self.captured_binding(binding) else binding
         if declaration is binding or not self.captured_binding(binding):
             return binding
         if self.func.field_flow is None:
             self.func.field_flow = FieldFlow(self.func)
-        _, expression = self.deferred
         if self.func.field_flow.may_rebind(expression, binding.name):
             return declaration
         return binding
@@ -12643,7 +12664,7 @@ class InferenceVisitor(ast.NodeVisitor):
                 f"got {len(parameters)}",
                 help="Define the lambda with the callable's expected parameters.",
             )
-        visitor = type(self)(self.func, LocalScope(self.scope))
+        visitor = type(self)(self.func, LambdaScope(self.scope))
         visitor.deferred = self.scope, node
         parameter_representations = parameter_representations or (None,) * len(
             parameter_types
@@ -15222,7 +15243,7 @@ class InferenceVisitor(ast.NodeVisitor):
         return self.sequence_comprehension(node, "list", ListComp)
 
     def sequence_comprehension(self, node, collection, expression):
-        visitor, generators = self.analyze_comprehension_generators(node)
+        visitor, generators, scope = self.analyze_comprehension_generators(node)
         contextual_type = contextual_collection_type(self.contextual_types.get(node), collection)
         representation = self.contextual_representations.get(node)
         elt = visitor.visit_contextual_expression(
@@ -15235,12 +15256,34 @@ class InferenceVisitor(ast.NodeVisitor):
             elt=elt,
             generators=generators,
         )
-        result.scope = visitor.scope
+        visitor.finish_comprehension(node, result, scope)
         set_analyzed_representation(
             result,
             compound_representation(arguments=(analyzed_representation(elt),)),
         )
         return result
+
+    def finish_comprehension(self, node, result, scope):
+        result.scope = self.scope
+        result.captured_target = bool(scope.captured)
+        if scope.captured:
+            self.comprehension_bindings(result, node, scope.captured)
+
+    def comprehension_bindings(self, analyzed, source, names=None):
+        bindings = {}
+        for generator in analyzed.generators:
+            for target in ast.walk(generator.target):
+                if not isinstance(target, ast.Name) or names is not None and target.id not in names:
+                    continue
+                layout = analyzed_value_type(target), analyzed_representation(target)
+                previous = bindings.get(target.id)
+                if previous is not None and (not same_analyzer_type(previous[0], layout[0])
+                                             or representations_conflict((previous, layout))):
+                    self.fail(source, DiagnosticCode.UNSUPPORTED_SYNTAX,
+                              "comprehension targets cannot change type or representation",
+                              help="Use distinct loop-variable names for different item types.")
+                bindings[target.id] = layout
+        return bindings
 
     def comprehension_visitor(self):
         visitor = type(self)(self.func, LocalScope(self.scope))
@@ -15289,7 +15332,7 @@ class InferenceVisitor(ast.NodeVisitor):
                 self.bind_comprehension_target(target_visitor, node.generators[index].target,
                                                protocol.item_type, protocol.item_representation)
 
-        visitor.scope = comprehension_scope = ComprehensionScope(self.scope, resolve)
+        visitor.scope = comprehension_scope = ComprehensionScope(self.scope, node, resolve)
         target_visitor = visitor
         if isinstance(node, ast.GeneratorExp):
             # The outer iterable was evaluated above, in the enclosing scope.
@@ -15298,6 +15341,10 @@ class InferenceVisitor(ast.NodeVisitor):
         generators = []
         for index, generator_node in enumerate(node.generators):
             iter_node, protocol = source(index)
+            if index and isinstance(node, ast.GeneratorExp):
+                # The source runs under the previous filter, but this loop
+                # can resume after yielding without testing that filter again.
+                visitor.deferred = visitor.scope, node
             # The source still uses the previous target's proofs. Assigning the
             # next item then invalidates both that name and its field proofs.
             visitor = visitor.invalidate_written_narrowings([generator_node.target])
@@ -15324,7 +15371,7 @@ class InferenceVisitor(ast.NodeVisitor):
             generators.append(generator)
         # Do not retain the source-inference closure after all targets are typed.
         comprehension_scope.resolve = None
-        return visitor, generators
+        return visitor, generators, comprehension_scope
 
     def bind_comprehension_target(
         self,
@@ -15392,7 +15439,7 @@ class InferenceVisitor(ast.NodeVisitor):
             )
 
     def visit_DictComp(self, node: ast.DictComp):
-        visitor, generators = self.analyze_comprehension_generators(node)
+        visitor, generators, scope = self.analyze_comprehension_generators(node)
         contextual_type = contextual_collection_type(
             self.contextual_types.get(node),
             "dict",
@@ -15432,7 +15479,7 @@ class InferenceVisitor(ast.NodeVisitor):
             value=value,
             generators=generators,
         )
-        result.scope = visitor.scope
+        visitor.finish_comprehension(node, result, scope)
         set_analyzed_representation(
             result,
             compound_representation(

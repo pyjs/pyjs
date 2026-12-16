@@ -414,6 +414,7 @@ def test_deferred_reads_and_nonlocal_exits(body):
     "lambda: [item.share() for _ in [1]]",
     "(item.share() for _ in [1])",
     "(v for _ in [1] for v in [item.share()])",
+    "(item.share() for _ in [1] if isinstance(item, Published) for i in [1, 2])",
 ])
 def test_deferred_read_cannot_use_a_guard_before_reassignment(expression):
     source = SOURCE + f'''
@@ -430,6 +431,9 @@ def main(item: Published | Draft) -> int:
 @pytest.mark.parametrize("expression", [
     "lambda: item.share() if isinstance(item, Published) else 0",
     "(item.share() for _ in [1] if isinstance(item, Published))",
+    "(item.share() for _ in [1] for i in [1, 2] if isinstance(item, Published))",
+    "(i for _ in [1] if isinstance(item, Published) for i in [item.share()])",
+    "(v.share() for v in [item, Draft()] if isinstance(v, Published) for _ in [1, 2])",
     "(n for n in [item.share()])",
     "[item.share() for _ in [1]]",
     "lambda: saved.share()",
@@ -459,6 +463,22 @@ def main() -> int:
         analyze_source(source, wrap=False, environment=JS_ENVIRONMENT)
 
 
+@pytest.mark.parametrize("result, expression", [
+    ("Callable[[], int]", "(lambda: item.share()) if isinstance(item, Published) else (lambda: 0)"),
+    ("int", "next(item.share() for _ in [1]) if isinstance(item, Published) else 0"),
+])
+def test_outer_assignment_cannot_rebind_a_lambda_parameter(result, expression):
+    source = "from collections.abc import Callable\n" + SOURCE + f'''
+def main() -> int:
+    factory: Callable[[Published | Draft], {result}] = lambda item: {expression}
+    read = factory(Published())
+    item = Draft()
+    return 0
+'''
+    with analyze_source(source, wrap=False, environment=JS_ENVIRONMENT) as analysis:
+        assert "share" in analysis.types
+
+
 def test_comprehension_target_does_not_rebind_an_enclosing_capture():
     source = SOURCE + '''
 def main(item: Published | Draft) -> int:
@@ -469,6 +489,22 @@ def main(item: Published | Draft) -> int:
     return 0
 '''
     with analyze_source(source, wrap=False, environment=JS_ENVIRONMENT) as analysis:
+        assert "share" in analysis.types
+
+
+def test_repeated_comprehension_cell_cannot_hide_an_incompatible_write():
+    source = SOURCE + '''
+def main() -> int:
+    items: list[Published | Draft] = [Published(), Draft()]
+    reads = [lambda: item.share() for item in items if isinstance(item, Published) for item in [item]]
+    return reads[0]()
+'''
+    # The final Draft stays in the cell even though it never reaches the
+    # narrower second assignment. A distinct inner name is a safe snapshot.
+    with pytest.raises(CompilationError, match="targets cannot change type or representation"):
+        analyze_source(source, wrap=False, environment=JS_ENVIRONMENT)
+    snapshot = source.replace("item.share()", "saved.share()").replace("for item in [item]", "for saved in [item]")
+    with analyze_source(snapshot, wrap=False, environment=JS_ENVIRONMENT) as analysis:
         assert "share" in analysis.types
 
 

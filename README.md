@@ -799,7 +799,10 @@ other renderers, provided you don't reassign `item`.
 
 If the local can be reassigned, a lambda or generator can see the new
 value. JavaScript compilation uses the local's declared type in that case.
-Put the check inside the callback if the value can change between calls.
+Native LLVM code can raise `TypeError` if a captured union value no longer
+matches an earlier narrowing. Check the value inside the callback. In a
+generator expression, put the check after the last `for` so it runs before
+each yield.
 
 ### Operator overloading
 

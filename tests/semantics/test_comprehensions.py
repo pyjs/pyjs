@@ -3,6 +3,26 @@ from pyjs.testing.helpers import ad, at
 from .helpers import assert_semantics
 
 
+def test_comprehension_callbacks_see_the_last_target_of_their_own_evaluation():
+    assert_semantics('''
+        from typing import Callable
+        from pyjs import js
+        @js
+        def callbacks(start: int) -> list[Callable[[], int]]:
+            return [lambda: value for value in [start, start + 1]]
+        first = callbacks(3)
+        second = callbacks(8)
+        print(first[0](), first[1](), second[0]())
+        table = {key: lambda: value for key, value in [(1, 2), (3, 4)]}
+        print(table[1](), table[3]())
+        readers = (lambda: value for value in [5, 6])
+        read = next(readers)
+        print(read())
+        other = next(readers)
+        print(read(), other())
+    ''')
+
+
 def test_reused_comprehension_target_has_one_local_cell():
     assert_semantics('''
         from typing import Callable

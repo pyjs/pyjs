@@ -2910,7 +2910,7 @@ class Transpiler(_Unparser):
             self.traverse(node)
 
     def visit_ListComp(self, node):
-        if len(node.generators) > 1 or not isinstance(
+        if node.captured_target or len(node.generators) > 1 or not isinstance(
             node.generators[0].target, ast.Name
         ):
             self.visit_expanded_comprehension(node, "[]", "push")
@@ -2961,12 +2961,10 @@ class Transpiler(_Unparser):
         targets = [target for generator in node.generators for target in ast.walk(generator.target)
                    if isinstance(target, ast.Name)]
         bindings = {target.id: target for target in targets}
-        shared = len(bindings) != len(targets)
+        shared = node.captured_target or len(bindings) != len(targets)
         if shared:
-            # Python reuses a comprehension-local binding across clauses. A
-            # second `for(const x of [x])` instead shadows its own source with
-            # an uninitialized JS binding. Declare shared cells once, inside
-            # the comprehension closure and after the outer source evaluation.
+            # Closures see the same cell across iterations. Repeated targets
+            # also read that cell in the inner source, e.g. for x in [x].
             self.write("let ")
             self.interleave(lambda: self.write(","), self.traverse, bindings.values())
             self.write(";")
