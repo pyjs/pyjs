@@ -4,6 +4,20 @@ from pyjs.tooling.llvm import LLVM
 
 
 @pytest.mark.parametrize("optimize", [0, 2])
+def test_forward_lookup_preserves_exact_type_subjects(tmp_path, optimize):
+    LLVM().assert_matches_python('''
+        from builtins import type as kind
+        def main() -> str:
+            items: list[str | int] = ["a", 1]
+            direct = [later for i in [0, 1] if i == 0 or later == "A"
+                      for item in items if type(item) is str for later in [item.upper()]]
+            reverse = [later for i in [0, 1] if i == 0 or later == "A"
+                       for item in items if str is kind(item) for later in [item.upper()]]
+            return repr((direct, reverse))
+    ''', directory=tmp_path, optimize=optimize)
+
+
+@pytest.mark.parametrize("optimize", [0, 2])
 def test_filters_narrow_later_conditions_sources_and_results(tmp_path, optimize):
     result = LLVM().assert_matches_python('''
 from pyjs import int8

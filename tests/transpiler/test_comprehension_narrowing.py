@@ -22,6 +22,30 @@ def main() -> int:
     assert error.text[error.offset - 1:error.end_offset - 1] == "n := i"
 
 
+@pytest.mark.parametrize("annotation, guard, message", [
+    ("Box | int", "isinstance(row.value, str)", "Attribute 'value' is not defined"),
+    ("list[Box] | int", "row[i].value is not None", "Subscript access on union values"),
+])
+def test_forward_lookup_still_checks_incidental_filters(annotation, guard, message):
+    source = f"""\
+from pyjs import js
+@js
+class Box:
+    def __init__(self, value: str | None):
+        self.value = value
+def main(row: {annotation}) -> int:
+    box = Box("a")
+    return len([later for i in [0] if i == 0 or later == "a"
+                if {guard}
+                for j in [str(i)] if box.value is not None if j
+                for later in [box.value]])
+"""
+    with pytest.raises(CompilationError, match=message) as caught:
+        with analyze_source(source, wrap=False, environment=JS_ENVIRONMENT):
+            pass
+    assert caught.value.lineno == 9
+
+
 @pytest.fixture
 def comprehension_visits(monkeypatch):
     visits = 0

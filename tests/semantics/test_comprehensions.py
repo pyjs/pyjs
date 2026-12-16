@@ -193,6 +193,27 @@ def test_forward_lookup_preserves_guards_on_filter_inputs():
     ''')
 
 
+def test_forward_lookup_ignores_incidental_names_in_earlier_filters():
+    assert_semantics('''
+        from pyjs import js
+        @js
+        class Box:
+            def __init__(self, value: str | None):
+                self.value = value
+        box = Box("a")
+        row: Box | int = Box("a")
+        print([later for i in [0, 1] if i == 0 or later == "a"
+               if isinstance(row, Box) if isinstance(row.value, str)
+               for j in [str(i)] if box.value is not None if j
+               for later in [box.value]])
+        rows: list[list[Box] | int] = [[Box("a")], [Box("b"), Box("c")], 1]
+        print([later for i, cells in enumerate(rows) if i == 0 or later == "a"
+               if not isinstance(cells, int) if cells[i].value is not None
+               for j in [0, 1] if box.value is not None if i == j
+               for later in [box.value]])
+    ''')
+
+
 def test_forward_capture_uses_the_assignment_preceding_its_source():
     assert_semantics('''
         from typing import Callable

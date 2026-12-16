@@ -15507,6 +15507,21 @@ class InferenceVisitor(ast.NodeVisitor):
             condition = reader.truth_test(test, reader.visit(test))
             return condition, reader.narrow_for_condition(test, outcome)
 
+        def guard_operands(term):
+            # A class argument or a subscript index is not the value
+            # being narrowed. Keep only possible subjects, including the
+            # operand of a backend's exact type comparison.
+            if isinstance(term, ast.Compare):
+                for side in (term.left, *term.comparators):
+                    if isinstance(side, ast.Call):
+                        yield from side.args[:1]
+                    else:
+                        yield side
+            elif isinstance(term, ast.Call):
+                yield from term.args[:1]
+            else:
+                yield term
+
         def project_filters(reader, tests, unavailable, needed, fields):
             # Leave unrelated filters to the ordinary walk. In particular,
             # never recursively check nested filters to infer a declaration.
@@ -15522,20 +15537,22 @@ class InferenceVisitor(ast.NodeVisitor):
                     # A nested comprehension is already an unknown effect.
                     if any(isinstance(part, COMPREHENSIONS) for part in ast.walk(term)):
                         continue
-                    if guarded:
-                        try:
+                    try:
+                        if guarded:
                             _, reader = filter_condition(reader, term, outcome)
-                        except CompilationError:
-                            # Unresolved cells can hide an intervening effect.
-                            # Leave this term unknown until the ordinary walk.
-                            pass
+                            continue
+                        operands = tuple(guard_operands(term))
+                        field = any(isinstance(value, ast.Attribute) and ast.unparse(value) in fields
+                                    for value in operands)
+                        if field or any(isinstance(value, ast.Name) and value.id in needed for value in operands):
+                            narrowed = reader.narrow_for_condition(term, outcome)
+                            guarded = field and narrowed is not reader
+                            reader = narrowed
+                    except CompilationError:
+                        # Both narrowing and truth testing can visit receivers
+                        # whose proofs are still missing. The ordinary walk
+                        # checks each term with its actual preceding filters.
                         continue
-                    field = fields and not fields.isdisjoint(field_reads(term))
-                    if field or not needed.isdisjoint(expression_reads(term)):
-                        narrowed = reader.narrow_for_condition(term, outcome)
-                        if field and narrowed is not reader:
-                            guarded = True
-                        reader = narrowed
             return reader
 
         def resolve(name):
