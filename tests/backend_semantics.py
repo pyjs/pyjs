@@ -212,6 +212,15 @@ FIELD_FLOW_CONTRACT = _contract(
         return box.observe()
 
     @js
+    class LiveBox(Box):
+        def observe(self) -> int:
+            return self.item.read()
+
+    @js
+    def super(box: Box) -> Box:
+        return box
+
+    @js
     def combine(left: int, right: int) -> int:
         return left + right
 
@@ -271,6 +280,7 @@ FIELD_FLOW_CONTRACT = _contract(
         ("loop back edge reaches the next read", "total != 33"),
         ("compatible field assignments at a join", "count != 13"),
         ("initialize a field on each loop target", "initialized != 9"),
+        ("ordinary function named super keeps virtual dispatch", "super(LiveBox(Draft())).observe() != 22"),
     ],
 )
 

@@ -137,8 +137,9 @@ def test_property_override_and_effectful_operands_remain_visible(annotation):
         assert summary.external_parameters == {"holder", "value", "left", "right"}
 
 
-def test_method_on_call_result_includes_virtual_override_effects():
-    with analyze_ir('''
+@pytest.mark.parametrize("name", ["identity", "super"])
+def test_method_on_call_result_includes_virtual_override_effects(name):
+    with analyze_ir(f'''
         from pyjs.native import gc_pin
         class Base:
             def publish(self) -> None:
@@ -146,10 +147,10 @@ def test_method_on_call_result_includes_virtual_override_effects():
         class Child(Base):
             def publish(self) -> None:
                 gc_pin(self)
-        def identity(value: Base) -> Base:
+        def {name}(value: Base) -> Base:
             return value
         def expose(value: Base) -> None:
-            identity(value).publish()
+            {name}(value).publish()
         def main() -> None:
             expose(Child())
     ''') as analysis:

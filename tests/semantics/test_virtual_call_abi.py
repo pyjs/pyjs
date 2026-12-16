@@ -196,6 +196,149 @@ def test_virtual_override_super_call_uses_declared_method():
     ''')
 
 
+def test_inline_super_uses_child_instance_without_capturing_a_super_proxy():
+    assert_semantics('''
+        import asyncio
+        from collections.abc import Callable
+        from pyjs import js
+
+        @js
+        class Base:
+            def __init__(self, n: int):
+                self.n = n
+
+            @js.inline("Math.max({_args_joined}, {extra})")
+            def largest(self, *items: int, extra: int) -> int:
+                return max((*items, extra))
+
+            @js.inline("() => {self}.n")
+            def reader(self) -> Callable[[], int]:
+                return lambda: self.n
+
+        @js
+        class Child(Base):
+            def largest(self, *items: int, extra: int) -> int:
+                return 42
+
+            def check(self, items: list[int]) -> int:
+                return super().largest(*items, extra=5)
+
+            async def later(self, items: list[int]) -> None:
+                read = super().reader()
+                self.n = super().largest(10, *items, extra=5)
+                print(read())
+
+        @js
+        async def main() -> None:
+            child = Child(3)
+            print(child.check([2, 9]))
+            await child.later([2, 9])
+
+        asyncio.run(main())
+    ''')
+
+
+def test_inline_super_forwards_and_binds_the_instance_to_runtime_helpers():
+    assert_semantics('''
+        from pyjs import js
+
+        @js
+        def increment(item: "Base", n: int) -> int:
+            item.total += n
+            return item.total
+
+        @js
+        class Base:
+            def __init__(self):
+                self.total = 1
+
+            @js.inline(call=increment)
+            def add(self, n: int) -> int:
+                return increment(self, n)
+
+            add.value(increment)
+
+        @js
+        class Child(Base):
+            def check(self) -> int:
+                callback = super().add
+                return super().add(4) + callback(5) + self.total
+
+        def main() -> None:
+            print(Child().check())
+        main()
+    ''')
+
+
+def test_inline_static_super_before_parent_initialization():
+    assert_semantics('''
+        from pyjs import js
+
+        @js
+        class Base:
+            def __init__(self, value: int):
+                self.value = value
+
+            @staticmethod
+            @js.inline("Math.max({_args_joined}, {extra})")
+            def largest(*items: int, extra: int) -> int:
+                return max((*items, extra))
+
+        @js
+        class Child(Base):
+            def __init__(self, items: list[int]):
+                super().__init__(super().largest(*items, extra=5))
+
+        def main() -> None:
+            print(Child([2, 9]).value)
+        main()
+    ''')
+
+
+def test_shadowed_super_evaluates_receiver_for_inline_direct_and_bound_calls():
+    assert_semantics('''
+        from pyjs import js
+
+        @js
+        class Number:
+            @js.inline("Math.max({_args_joined}, {extra})")
+            def largest(self, *items: int, extra: int) -> int:
+                return max((*items, extra))
+
+            def twice(self, n: int) -> int:
+                return n * 2
+
+        @js
+        class Offset(Number):
+            def twice(self, n: int) -> int:
+                return n * 2 + 1
+
+        @js
+        def super(fail: bool) -> Number:
+            print("receiver")
+            if fail:
+                raise ValueError("stop")
+            return Offset()
+
+        @js
+        def keyword() -> int:
+            print("keyword")
+            return 5
+
+        def main() -> None:
+            items = [2, 9]
+            for fail in [True, False]:
+                try:
+                    print(super(fail).largest(*items, extra=keyword()))
+                except ValueError:
+                    print("caught")
+            print(super(False).twice(3))
+            double = super(False).twice
+            print(double(4))
+        main()
+    ''')
+
+
 @pytest.mark.parametrize("signature", ["value: Base | Other", "value: Other | Base"])
 def test_virtual_override_union_receivers(signature):
     assert_semantics(f'''

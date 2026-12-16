@@ -6093,7 +6093,14 @@ class InferenceVisitor(ast.NodeVisitor):
         except NameError:
             self.fail_name_lookup(node)
         if node.id == "super":
-            return Name(value, id="super")
+            name = Name(value, id="super")
+            owner = self.func
+            while isinstance(owner, Function):
+                if owner.cls is not None:
+                    name.lexical_super = value is owner.cls.super
+                    break
+                owner = owner.container
+            return name
         elif node.id == "cls" and self.func.cls == value:
             return Name(value, id="this")
         name = value.name
@@ -8970,10 +8977,7 @@ class InferenceVisitor(ast.NodeVisitor):
                 # must not suppress contextual callback typing.
                 and not call_target.container.scope.is_builtins
                 and not is_client_model_type(call_target)
-                and not (
-                    isinstance(node.func, ast.Name)
-                    and node.func.id == "super"
-                )
+                and not (isinstance(func, Name) and func.lexical_super)
             ):
                 called_function = (
                     call_target.inline_constructor
@@ -9258,12 +9262,7 @@ class InferenceVisitor(ast.NodeVisitor):
         overloads, semantic_overloads, signature_function = (
             self.initial_call_signature(node, called_function)
         )
-        is_super_method_call = (
-            isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Call)
-            and isinstance(node.func.value.func, ast.Name)
-            and node.func.value.func.id == "super"
-        )
+        is_super_method_call = isinstance(func, ast.Attribute) and is_lexical_super_call(func.value)
         generated_dataclass_init = (
             self.func.name == "__init__"
             and self.func.cls is not None
@@ -12807,7 +12806,7 @@ class InferenceVisitor(ast.NodeVisitor):
             # Implicit protocol lookup does not forward through this proxy;
             # explicit super().__contains__(value) remains a base-method call.
             if (index and isinstance(node.ops[index - 1], (ast.In, ast.NotIn))
-                    and is_lexical_super_call(operand, self.func)):
+                    and is_lexical_super_call(operand)):
                 self.fail(
                     source,
                     DiagnosticCode.UNSUPPORTED_SYNTAX,
@@ -16208,7 +16207,7 @@ class CallGraphVisitor(ast.NodeVisitor):
         if isinstance(receiver, Name) and isinstance(receiver.obj, Class):
             return False
         if isinstance(receiver, Call):
-            if isinstance(receiver.func, Name) and receiver.func.id == "super":
+            if is_lexical_super_call(receiver):
                 return False
             if isinstance(receiver.func.obj, Class) and not isinstance(receiver.func.obj, CallableClass):
                 # A callable result is represented by CallableClass too, but
@@ -16718,12 +16717,7 @@ class HydrationGraphVisitor(ast.NodeVisitor):
         func = node.value.func
         if not isinstance(func, Attribute):
             return
-        if (
-            func.attr == "__init__"
-            and isinstance(func.value, Call)
-            and isinstance(func.value.func, Name)
-            and func.value.func.id == "super"
-        ):
+        if func.attr == "__init__" and is_lexical_super_call(func.value):
             parent = self.func.cls.super
             if parent is not None:
                 init = parent.find("__init__")

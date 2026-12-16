@@ -59,6 +59,7 @@ from pyjs.analysis.objects import (
     Tuple,
     TypedDictClass,
     UnionType,
+    is_lexical_super_call,
     resolve_imported,
 )
 from pyjs.analysis.representation import apply_representation, tuple_representation
@@ -1749,12 +1750,7 @@ class NativeInferenceVisitor(IRInferenceVisitor):
                 and not (isinstance(function.value, (ast.Name, ast.Attribute))
                          and isinstance(analyzed_value_object(function.value), Class))):
             receiver = function.value
-            lexical_super = (self.func.cls is not None
-                             and isinstance(receiver, ast.Call)
-                             and isinstance(receiver.func, ast.Name)
-                             and receiver.func.id == "super"
-                             and analyzed_value_object(receiver.func) is self.func.cls.super)
-            if lexical_super:
+            if is_lexical_super_call(receiver):
                 # Function.__init__/reset install this parent binding even if
                 # Python shadows super. Do not treat that synthetic identity
                 # as proof of builtin lookup, or erase an unsupported explicit
@@ -1805,7 +1801,8 @@ class NativeInferenceVisitor(IRInferenceVisitor):
                 and isinstance(node.target.value, ast.Call)
                 and isinstance(node.target.value.func, ast.Name)
                 and node.target.value.func.id == "super"
-                and not node.target.value.args and not node.target.value.keywords):
+                and not node.target.value.args and not node.target.value.keywords
+                and self.visit_Name(node.target.value.func).lexical_super):
             # Native super() is a static base-selection path, not a materialized
             # proxy. Capturing it as an ordinary temporary loses that distinction
             # for both the getter and the failing write. There are no receiver

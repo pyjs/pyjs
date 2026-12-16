@@ -1455,6 +1455,10 @@ class Transpiler(_Unparser):
                 or node.keywords and any(isinstance(arg, ast.Starred) for arg in node.args)
                 or callable_member(analyzed_value_type(node)) is not None)
 
+    @staticmethod
+    def is_super_member(node):
+        return isinstance(node, ast.Attribute) and is_lexical_super_call(node.value)
+
     def declare_expression_locals(self, body):
         suspends = self.current_function.is_async or self.current_function.is_generator
 
@@ -1488,7 +1492,9 @@ class Transpiler(_Unparser):
             if needs_bindings(node):
                 # A template can itself await or yield. Keep it in the caller
                 # without wrapping it in a function or adding a suspension.
-                names = [self.temporary_name("receiver")] if isinstance(node.func, Attribute) else []
+                names = []
+                if isinstance(node.func, Attribute) and not self.is_super_member(node.func):
+                    names.append(self.temporary_name("receiver"))
                 names.extend(self.temporary_name("arg") for _ in node.args)
                 names.extend(self.temporary_name("arg") for kw in node.keywords if kw.arg is not None)
                 self.inline_bindings[node] = names
@@ -1626,11 +1632,18 @@ class Transpiler(_Unparser):
     def visit_arg(self, node):
         self.write(javascript_identifier(node.arg))
 
+    @staticmethod
+    def inline_receiver(receiver):
+        # A runtime helper takes the instance, not the lookup proxy.
+        if is_lexical_super_call(receiver):
+            return Name(receiver.func.obj, id="this")
+        return receiver
+
     def visit_RuntimeFunctionReference(self, node: RuntimeFunctionReference):
         self.write(node.alias)
         if node.receiver is not None:
             self.write(".bind(null, ")
-            self.traverse(node.receiver)
+            self.traverse(self.inline_receiver(node.receiver))
             self.write(")")
 
     def visit_BoundGetattr(self, node: BoundGetattr):
@@ -1808,7 +1821,7 @@ class Transpiler(_Unparser):
             call = Call(node.obj, func=node.func)
             vars(call).update(vars(node))
             call.forwarded_func = None
-            if is_lexical_super_call(forwarded.value, self.current_function):
+            if self.is_super_member(forwarded):
                 # As in ordinary super.member emission, this is lexical lookup,
                 # not a standalone JS construction or a read of uninitialized
                 # `this` before a derived constructor calls super.__init__.
@@ -2028,7 +2041,11 @@ class Transpiler(_Unparser):
                 return name
 
             self_ = None
-            if isinstance(node.func, Attribute):
+            if self.is_super_member(node.func):
+                # Lookup already selected the base template. Only read this
+                # if it uses {self}: static calls can precede super().__init__.
+                self_ = "this"
+            elif isinstance(node.func, Attribute):
                 self_ = operand(self.isolated_visit(node.func.value, self_precedence), "receiver")
             elif isinstance(node.func.obj, Class):
                 self_ = node.func.obj._self
@@ -2136,14 +2153,7 @@ class Transpiler(_Unparser):
         if self.visit_virtual_method_call(node):
             return
 
-        super_call = (
-            isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Call)
-            and isinstance(node.func.value.func, ast.Name)
-            and node.func.value.func.id == "super"
-        )
-
-        if super_call:
+        if self.is_super_member(node.func):
             if node.func.attr == "__init__":
                 self.write("super")
                 if issubclass(node.func.value.obj.py_obj, (CustomElement, ProxyElement)):
@@ -2169,6 +2179,8 @@ class Transpiler(_Unparser):
             self.traverse(node.func)
 
         args = list(node.args)
+        if args and isinstance(forwarded, Attribute) and args[0] is forwarded.value:
+            args[0] = self.inline_receiver(args[0])
         trailing_args = []
         keywords = list(node.keywords)
         called_function = call_target
@@ -2326,8 +2338,7 @@ class Transpiler(_Unparser):
         method = node.obj
         if method.cls is None or method.is_staticmethod:
             return None
-        is_super = (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)
-                    and node.value.func.id == "super")
+        is_super = self.is_super_member(node)
         receiver_type = analyzed_value_object(node.value)
         if isinstance(receiver_type, Class) and not method.is_classmethod and not is_super:
             return None
@@ -2362,7 +2373,7 @@ class Transpiler(_Unparser):
                 or method.is_property_setter or method.name == "__init__"
                 or method.cls.container.scope.is_builtins
                 or method.inline_decorator is not None
-                or is_lexical_super_call(node.value, self.current_function)
+                or self.is_super_member(node)
                 or isinstance(analyzed_value_object(node.value), Class)):
             return ()
         members = get_type_members(analyzed_value_type(node.value))
@@ -2886,7 +2897,8 @@ class Transpiler(_Unparser):
             self.write(getattr(node, "runtime_alias", node.id))
         elif exception_name := self.builtin_exception_name(value):
             self.write(exception_name)
-        elif node.id in {"super", "this"} and isinstance(value, Class):
+        elif (node.id == "this" and isinstance(value, Class)
+              or isinstance(node, Name) and node.lexical_super):
             self.write(node.id)
         elif isinstance(value, Class) and value.generic_types and is_native_for(value.py_obj, "js"):
             self.write("globalThis.", value.py_cls.__name__)
@@ -3478,13 +3490,7 @@ class HydrateGenerator(ast.NodeVisitor):
     def visit_Expr(self, node: ast.Expr):
         if isinstance(node.value, ast.Call):
             func = node.value.func
-            if (
-                isinstance(func, Attribute)
-                and func.attr == "__init__"
-                and isinstance(func.value, Call)
-                and isinstance(func.value.func, Name)
-                and func.value.func.id == "super"
-            ):
+            if self.transpiler.is_super_member(func) and func.attr == "__init__":
                 self.fill("super._hydrate();")
                 return
             if isinstance(func, Attribute) and hydration_replays_call(func, self.elements):

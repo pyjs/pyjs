@@ -37,6 +37,7 @@ from .objects import (
     Instance,
     Module,
     StaticCast,
+    is_lexical_super_call,
 )
 from .type_relations import get_type_members
 
@@ -507,11 +508,6 @@ class LifetimeInference:
         function: Function,
     ) -> tuple[Function, ...]:
         receiver = call.func.value if isinstance(call.func, ast.Attribute) else None
-        super_call = (
-            isinstance(receiver, ast.Call)
-            and isinstance(receiver.func, ast.Name)
-            and receiver.func.id == "super"
-        )
         # A call's obj is its result type; value_obj is the actual instance.
         # identity(value).method() must still include reached overrides.
         class_access = isinstance(getattr(receiver, "value_obj", getattr(receiver, "obj", None)), Class)
@@ -521,7 +517,7 @@ class LifetimeInference:
             or function.is_static
             or not isinstance(call.func, ast.Attribute)
             or getattr(call.func, "exact_receiver", False)
-            or super_call
+            or is_lexical_super_call(receiver)
             or class_access
         ):
             return (function,)
@@ -1047,8 +1043,7 @@ class LifetimeInference:
             # A successful receiver check or cast still aliases its source.
             return self.origins(value.value)
         if isinstance(value, ast.Call):
-            if (isinstance(value.func, ast.Name) and value.func.id == "super"
-                    and isinstance(getattr(value.func, "obj", None), Class)):
+            if is_lexical_super_call(value):
                 return self.names.get("self", set())
             result = {value} if value in self.container_results else set()
             for argument in self.call_returns.get(value, ()):

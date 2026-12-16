@@ -3677,6 +3677,8 @@ class UnpackAssignment(ast.stmt):
 
 
 class Name(ast.Name):
+    lexical_super = False
+
     def __init__(
         self,
         obj: Object | UnionType,
@@ -3690,16 +3692,9 @@ class Name(ast.Name):
         super().__init__(**kwargs)
 
 
-def is_lexical_super_call(node: ast.AST, function: Function | None) -> bool:
+def is_lexical_super_call(node: ast.AST) -> bool:
     """Distinguish the analyzed base binding from a callable named super."""
-    if not (isinstance(node, ast.Call) and isinstance(node.func, Name)
-            and node.func.id == "super"):
-        return False
-    while isinstance(function, Function):
-        if function.cls is not None:
-            return node.func.obj is function.cls.super
-        function = function.container
-    return False
+    return isinstance(node, ast.Call) and isinstance(node.func, Name) and node.func.lexical_super
 
 
 class RuntimeFunctionReference(ast.expr):
