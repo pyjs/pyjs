@@ -345,6 +345,11 @@ report compilation diagnostics when their calling conventions differ. Bound
 method values with differing required-parameter counts need a fixed-arity
 wrapper that calls the method directly.
 
+A native JavaScript method accepting an `Iterable` needs dictionary keys.
+A Python override may iterate the dictionary more than once. If both
+methods have the same arity and need different conversions, narrow the
+receiver before passing the dictionary.
+
 Node provisioning uses [sdkmgr](https://github.com/pyjs/sdkmgr), which reuses
 mise or nvm and installs the requested version only when necessary. Explicit
 `Node(executable=...)` and `PYJS_NODE` selections still take precedence and

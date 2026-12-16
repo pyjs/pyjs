@@ -84,10 +84,12 @@
 - JavaScript virtual calls preserve supplied operands when subclass overrides
   change required/defaulted parameter layouts. Runtime defaults remain owned
   by the selected override, with receiver and operand evaluation performed
-  once. Known receivers also preserve keyword evaluation order. PyJS
-  diagnoses unbound instance calls, ambiguous layouts, calling convention
-  changes for bound methods and virtual calls that mix instance methods
-  with class or static methods.
+  once. Known receivers also preserve keyword evaluation order. Calls through
+  `super()` resolve parent static and class methods on the constructor.
+  Native iterable conversions apply only to the selected host method. PyJS
+  diagnoses unbound instance method references, ambiguous layouts, calling
+  convention changes for bound methods and virtual calls that mix instance
+  methods with class or static methods.
 
 - JavaScript augmented assignments call application `__iadd__` and related
   in-place methods before ordinary binary operators. Mutating methods preserve

@@ -2158,6 +2158,8 @@ class Transpiler(_Unparser):
                 self.write("super")
                 if issubclass(node.func.value.obj.py_obj, (CustomElement, ProxyElement)):
                     self.write("._create")
+            elif isinstance(node.func.obj, Function) and node.func.obj.is_static:
+                self.write(self.super_method_source(node.func, capture=False))
             else:
                 self.write("super.")
                 self.write(node.func.attr)
@@ -2308,12 +2310,12 @@ class Transpiler(_Unparser):
     @staticmethod
     def native_iterable_parameters(function):
         if not isinstance(function, Function):
-            return ()
-        implementation = js_metadata(function.py_obj, "implementation")
+            return set()
+        implementation = own_js_metadata(function.py_obj, "implementation")
         if implementation is None and function.cls is not None:
-            implementation = js_metadata(function.cls.py_obj, "implementation")
+            implementation = own_js_metadata(function.cls.py_obj, "implementation")
         if implementation is None or implementation.kind != "native":
-            return ()
+            return set()
         # Host APIs consume JavaScript iterables, whereas emitted Python
         # functions must retain the source for repeated iteration/identity.
         return {index for index, param in enumerate(function.params)
@@ -2335,6 +2337,23 @@ class Transpiler(_Unparser):
             self.visit_call_arg(arg)
         self.write("])")
 
+    def super_method_source(self, node, *, capture):
+        method = node.obj
+        caller = self.current_function
+        lookup, owner = "super", "this"
+        if caller is not None and not caller.is_static:
+            # In an instance body JS super selects the parent prototype.
+            # A class method needs the lexical parent but the runtime class.
+            if caller.name == "__init__" and not issubclass(caller.cls.py_obj, (CustomElement, ProxyElement)):
+                lookup = f"globalThis.Object.getPrototypeOf({javascript_identifier(caller.cls.name)})"
+                owner = "new.target"
+            else:
+                lookup, owner = "super.constructor", "this.constructor"
+        source = f"{lookup}.{node.attr}"
+        if method.is_staticmethod or (not capture and lookup == "super"):
+            return source
+        return f"{source}.bind({owner})"
+
     def bound_method_source(self, node, *, adapt=True):
         if not isinstance(node, Attribute) or not isinstance(node.obj, Function):
             return None
@@ -2350,6 +2369,8 @@ class Transpiler(_Unparser):
             self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
                       "JavaScript bound method values cannot mix calling conventions",
                       help="Call the method directly inside a fixed-arity wrapper.")
+        if is_super and method.is_static:
+            return self.super_method_source(node, capture=True)
         if adapt and method.is_staticmethod and not any(variant.is_classmethod for variant in variants):
             return None
         receiver = "this" if is_super else self.isolated_visit(node.value)
@@ -2380,7 +2401,9 @@ class Transpiler(_Unparser):
                 or method.inline_decorator is not None):
             return ()
         receiver = analyzed_value_object(node.value)
-        if isinstance(receiver, Class) and not method.is_static and not self.is_super_member(node):
+        unbound = (self.current_function is not None and self.current_function.is_static
+                   if self.is_super_member(node) else isinstance(receiver, Class))
+        if unbound and not method.is_static:
             self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
                       f"JavaScript method {method.name!r} requires an instance",
                       help="Access the method through an instance rather than the class.")
@@ -2457,10 +2480,32 @@ class Transpiler(_Unparser):
             return None
         return required, tuple(locations)
 
+    def method_conversions(self, node, variants):
+        # The runtime adapter can distinguish emitted arities, not the order
+        # of union members. Never hand a one-shot keys iterator to Python.
+        conversions = {}
+        for method in variants:
+            required = len(method.params) - len(method.defaults)
+            slots = self.native_iterable_parameters(method)
+            previous = conversions.setdefault(required, slots)
+            if previous == slots:
+                continue
+            layout = self.supplied_argument_layout(method, node)
+            supplied = [*node.args, *(kw.value for kw in node.keywords)]
+            different = previous ^ slots
+            if layout is None or any(location in different and self.iterable_adapter_type(value) is not None
+                                     for location, value in zip(layout[1], supplied, strict=True)):
+                self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
+                          "JavaScript virtual methods require incompatible iterable conversions",
+                          help="Narrow the receiver before passing a mapping or an abstract iterable.")
+            conversions[required] = previous | slots
+        return conversions
+
     def visit_virtual_method_call(self, node):
         variants = self.virtual_method_variants(node.func)
         if not variants:
             return False
+        conversions = self.method_conversions(node, variants)
         same_layout = len({self.method_argument_layout(method, keywords=bool(node.keywords))
                            for method in variants}) == 1
         if same_layout and not node.keywords:
@@ -2472,9 +2517,10 @@ class Transpiler(_Unparser):
             required, locations = supplied_layouts.pop()
             positional = tuple(locations.index(index) for index in range(required))
             options = {key: index for index, key in enumerate(locations) if isinstance(key, str)}
-            if (*positional, *options.values()) == tuple(range(len(locations))):
+            native_keywords = len(node.args) < required and any(conversions.values())
+            if not native_keywords and (*positional, *options.values()) == tuple(range(len(locations))):
                 return False
-            return self.emit_virtual_method_call(node, {required: (positional, options, set())})
+            return self.emit_virtual_method_call(node, {required: (positional, options, set())}, conversions)
         if same_layout and None in supplied_layouts:
             return False
         if (any(isinstance(arg, ast.Starred) for arg in node.args)
@@ -2527,11 +2573,10 @@ class Transpiler(_Unparser):
                 old_omitted.update(omitted)
             else:
                 layouts[required] = positional, options, omitted
-        return self.emit_virtual_method_call(node, layouts)
+        return self.emit_virtual_method_call(node, layouts, conversions)
 
-    def emit_virtual_method_call(self, node, layouts):
+    def emit_virtual_method_call(self, node, layouts, conversions):
         supplied = list(node.args) + [keyword.value for keyword in node.keywords]
-        native_iterables = self.native_iterable_parameters(node.func.obj)
         function = self.temporary_name("method")
         arguments = [self.temporary_name("argument") for _ in supplied]
         self.write("((" + ", ".join([function, *arguments]) + ") => ")
@@ -2543,7 +2588,8 @@ class Transpiler(_Unparser):
                 if slot:
                     self.write(", ")
                 value = arguments[index]
-                if slot in native_iterables and (value_type := self.iterable_adapter_type(supplied[index])) is not None:
+                if (slot in conversions[required]
+                        and (value_type := self.iterable_adapter_type(supplied[index])) is not None):
                     value = iterable_source(value, value_type, allow_none=True)
                 self.write(value)
             if options:

@@ -2,8 +2,9 @@ import pytest
 
 from pyjs.analysis.diagnostics import CompilationError
 from pyjs.javascript.source import compile_source
+from pyjs.tooling.node import Node
 
-from .helpers import assert_semantics
+from .helpers import assert_semantics, run_python
 
 
 @pytest.mark.parametrize("expression", [
@@ -104,15 +105,17 @@ def test_fixed_lookup_preserves_keyword_effects(method, receiver, default):
     ''')
 
 
-@pytest.mark.parametrize("receiver", ["cls", "Base"])
+@pytest.mark.parametrize("receiver", ["cls", "Base", "super()"])
 def test_unbound_instance_method_requires_instance(receiver):
     source = f'''
         from pyjs import js
         @js
-        class Base:
+        class Parent:
             def compute(self, n: int) -> int:
                 return n
 
+        @js
+        class Base(Parent):
             @classmethod
             def check(cls, flag: bool) -> int:
                 if flag:
@@ -528,6 +531,125 @@ def test_virtual_override_ambiguous_same_arity_diagnoses(call):
     with pytest.raises(CompilationError, match="ambiguous argument layouts"):
         with compile_source(source):
             pass
+
+
+@pytest.mark.parametrize("descriptor,params,factor", [
+    ("staticmethod", "", "2"),
+    ("classmethod", "cls, ", "cls.factor"),
+])
+@pytest.mark.parametrize("caller,receiver", [("", "self"), ("@classmethod", "cls")])
+def test_super_constructor_method_keeps_runtime_owner_and_argument_order(descriptor, params, factor, caller, receiver):
+    assert_semantics(f'''
+        from typing import ClassVar
+        from pyjs import js
+        @js
+        def stop() -> int:
+            print(7)
+            raise ValueError("halt")
+        @js
+        class Parent:
+            factor: ClassVar[int] = 3
+
+            @{descriptor}
+            def total({params}x: int, y: int = 4) -> int:
+                return x * {factor} + y
+        @js
+        class Child(Parent):
+            @{descriptor}
+            def total({params}x: int, y: int = 4) -> int:
+                return 99
+
+            {caller}
+            def check({receiver}):
+                try:
+                    print(super().total(y=stop(), x=1))
+                except ValueError:
+                    print(9)
+                print(super().total(y=2, x=1))
+                print(super().total(1))
+                callback = super().total
+                print(callback(2))
+        @js
+        class Grandchild(Child):
+            factor: ClassVar[int] = 7
+        def main():
+            Child().check()
+            Grandchild().check()
+        main()
+    ''')
+
+
+def test_super_constructor_methods_before_parent_initialization():
+    assert_semantics('''
+        from typing import ClassVar
+        from pyjs import js
+        @js
+        class Parent:
+            factor: ClassVar[int] = 2
+
+            def __init__(self, value: int):
+                self.value = value
+
+            @staticmethod
+            def extra(x: int, y: int = 3) -> int:
+                return x + y
+
+            @classmethod
+            def total(cls, x: int, y: int = 2) -> int:
+                return x * cls.factor + y
+
+        @js
+        class Child(Parent):
+            def __init__(self):
+                super().__init__(super().total(y=super().extra(y=3, x=1), x=2))
+
+        @js
+        class Grandchild(Child):
+            factor: ClassVar[int] = 7
+        def main():
+            print(Child().value, Grandchild().value)
+        main()
+    ''')
+
+
+@pytest.mark.parametrize("base,annotation", [("", "Host | Local"), ("", "Local | Host"), ("Host", "Host")])
+@pytest.mark.parametrize("arguments", ["data, '?'", "data=data, suffix='?'", "suffix='?', data=data"])
+def test_virtual_host_iteration_belongs_to_selected_method(base, annotation, arguments):
+    source = f'''
+        from collections.abc import Iterable
+        from pyjs import js
+        @js.native
+        class Host:
+            def render(self, data: Iterable[str], suffix: str) -> str:
+                return ''.join(data) + suffix
+        @js
+        class Local({base}):
+            def render(self, data: Iterable[str], suffix: str = '!') -> str:
+                return ''.join(data) + ''.join(data) + suffix
+        @js
+        def check(value: {annotation}):
+            data = {{'a': 1}}
+            print(value.render({arguments}))
+        def main():
+            check(Local())
+            check(Host())
+        main()
+    '''
+    host = "globalThis.Host = class { render(data, suffix) { return [...data].join('') + suffix; } };"
+    same_arity = source.replace(" = '!'", "")
+    for program in (source, same_arity.replace("{'a': 1}", "['a']")):
+        with compile_source(program) as compilation:
+            actual = Node().run_javascript(host + compilation.javascript + '\n__pyjsEntry__.main();')
+        expected = run_python(program)
+        assert expected.returncode == actual.returncode == 0
+        assert expected.stderr == actual.stderr == ''
+        assert expected.stdout == actual.stdout == 'aa?\na?\n'
+
+    with pytest.raises(CompilationError, match="incompatible iterable conversions") as error:
+        with compile_source(same_arity):
+            pass
+    assert error.value.diagnostic.code == "PYJS2001"
+    assert error.value.text.strip() == f"print(value.render({arguments}))"
 
 
 def test_virtual_override_super_call_uses_declared_method():
