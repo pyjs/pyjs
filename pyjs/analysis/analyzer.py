@@ -2529,17 +2529,16 @@ def without_docstring(statements: list[ast.stmt]) -> list[ast.stmt]:
 
 def implied_conditions(test, when_true, *, unavailable=None):
     """Yield guaranteed outcomes, keeping independently analyzable subtrees intact."""
-    if unavailable is not None and unavailable.isdisjoint(expression_reads(test)):
-        # Even a true OR, which proves neither operand, can have effects.
-        yield test, when_true
-        return
     if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
         yield from implied_conditions(test.operand, not when_true, unavailable=unavailable)
-    elif isinstance(test, ast.BoolOp):
-        if isinstance(test.op, ast.And) == when_true:
-            for value in test.values:
-                yield from implied_conditions(value, when_true, unavailable=unavailable)
-    elif unavailable is None:
+    elif isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) == when_true:
+        for value in test.values:
+            yield from implied_conditions(value, when_true, unavailable=unavailable)
+    elif unavailable is not None:
+        # Even a true OR, which proves neither operand, can have effects.
+        if unavailable.isdisjoint(expression_reads(test)):
+            yield test, when_true
+    elif not isinstance(test, ast.BoolOp):
         yield test, when_true
 
 
@@ -15429,6 +15428,15 @@ class InferenceVisitor(ast.NodeVisitor):
             bind(reader, index, protocol)
             return reader
 
+        def field_reads(expression):
+            for part in ast.walk(expression):
+                if isinstance(part, ast.Attribute):
+                    root = part.value
+                    while isinstance(root, ast.Attribute):
+                        root = root.value
+                    if isinstance(root, ast.Name):
+                        yield ast.unparse(part)
+
         def prerequisites(later):
             # A source feeding the declaration must resolve. Filter inputs
             # can also affect it (e.g. __bool__ can mutate a guarded field),
@@ -15436,12 +15444,23 @@ class InferenceVisitor(ast.NodeVisitor):
             needed = set(expression_reads(node.generators[later].iter))
             filters = set()
             required, optional = set(), set()
-            for step in range(later - 1, entered, -1):
-                if step in resolving:
-                    continue
+            proofs = {}
+            for step in range(later - 1, entered - 1, -1):
                 generator = node.generators[step]
-                for test in generator.ifs:
-                    filters.update(expression_reads(test))
+                if generator.ifs:
+                    # A comprehension's next iteration may mutate any field.
+                    # Only the immediately following source can rely on a
+                    # stored-field guard here. Local proofs can live longer.
+                    fields = set()
+                    if step + 1 == later or step + 1 in required or step + 1 in optional:
+                        fields = set(field_reads(node.generators[step + 1].iter))
+                        fields.intersection_update(path for test in generator.ifs for path in field_reads(test))
+                    proofs[step] = needed.copy(), fields
+                    if fields:
+                        for test in generator.ifs:
+                            filters.update(expression_reads(test))
+                if step == entered or step in resolving:
+                    continue
                 if not needed.isdisjoint(writes[step]):
                     required.add(step)
                     needed.difference_update(writes[step])
@@ -15451,11 +15470,31 @@ class InferenceVisitor(ast.NodeVisitor):
                     optional.add(step)
                     filters.difference_update(writes[step])
                     filters.update(expression_reads(generator.iter))
-            return required, optional
+            return required, optional, proofs
 
         def filter_condition(reader, test, outcome=True):
             condition = reader.truth_test(test, reader.visit(test))
             return condition, reader.narrow_for_condition(test, outcome)
+
+        def project_filters(reader, tests, unavailable, needed, fields):
+            # Leave unrelated filters to the ordinary walk. In particular,
+            # never recursively check nested filters to infer a declaration.
+            if not fields and not needed:
+                return reader
+            guarded = False
+            nested = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+            for test in tests:
+                for term, outcome in implied_conditions(test, True, unavailable=unavailable):
+                    if guarded and not any(isinstance(part, nested) for part in ast.walk(term)):
+                        _, reader = filter_condition(reader, term, outcome)
+                        continue
+                    field = fields and not fields.isdisjoint(field_reads(term))
+                    if field or not needed.isdisjoint(expression_reads(term)):
+                        narrowed = reader.narrow_for_condition(term, outcome)
+                        if field and narrowed is not reader:
+                            guarded = True
+                        reader = narrowed
+            return reader
 
         def resolve(name):
             if name in targets:
@@ -15464,7 +15503,7 @@ class InferenceVisitor(ast.NodeVisitor):
                 # be analyzed in its own clause, after any intervening loops.
                 reader = visitor.child_visitor(LocalScope(visitor.scope))
                 unavailable = {root for root, first in targets.items() if first > entered}
-                required, optional = prerequisites(later)
+                required, optional, proofs = prerequisites(later)
                 for step in range(entered, later):
                     generator = node.generators[step]
                     if step > entered:
@@ -15475,9 +15514,8 @@ class InferenceVisitor(ast.NodeVisitor):
                             unavailable.update(writes[step])
                         else:
                             unavailable.difference_update(writes[step])
-                    for test in generator.ifs:
-                        for term, outcome in implied_conditions(test, True, unavailable=unavailable):
-                            _, reader = filter_condition(reader, term, outcome)
+                    if generator.ifs:
+                        reader = project_filters(reader, generator.ifs, unavailable, *proofs[step])
                 _, protocol = source(later, reader)
                 comprehension_scope.shared.add(name)
                 # Unpacking must not install siblings before the real write.

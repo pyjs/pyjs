@@ -1248,8 +1248,12 @@ def test_forward_comprehension_only_formats_values_passing_the_filter(tmp_path, 
     assert (actual.returncode, actual.stdout, actual.stderr) == (0, expected.stdout, b"")
 
 
-@pytest.mark.parametrize("skip, output", [("False", b"first"), ("Switch(box)", b"second>A")])
-def test_forward_comprehension_capture_accounts_for_truth_effects(tmp_path, skip, output):
+@pytest.mark.parametrize("skip, guard, output", [
+    ("False", "not (not isinstance(box.item, First) or skip)", b"first"),
+    ("Switch(box)", "not (not isinstance(box.item, First) or skip)", b"second>A"),
+    ("Switch(box)", "isinstance(box.item, First) and ((i == 5 and later is None) or not skip)", b"second>A"),
+])
+def test_forward_comprehension_capture_accounts_for_truth_effects(tmp_path, skip, guard, output):
     script = callback_script(tmp_path, f"""\
         from typing import Callable
 
@@ -1271,7 +1275,7 @@ def test_forward_comprehension_capture_accounts_for_truth_effects(tmp_path, skip
             reads: list[Callable[[], str]] = []
             results = [1 for i in [0, 1] if save(reads, lambda: str(later))
                        for box in [Sink(First())] for skip in [{skip}]
-                       if not (not isinstance(box.item, First) or skip)
+                       if {guard}
                        for value in [box.item] for later in [value]]
             print(len(results))
             print(reads[0]())

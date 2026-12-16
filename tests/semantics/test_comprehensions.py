@@ -119,6 +119,39 @@ def test_forward_lookup_keeps_field_guards_across_scalar_filter_effects():
     ''')
 
 
+def test_forward_lookup_leaves_unrelated_field_checks_to_the_normal_walk():
+    assert_semantics('''
+        from pyjs import js
+        @js
+        class Box:
+            def __init__(self, value: int | str):
+                self.value = value
+                self.other = "A"
+        @js
+        class Other:
+            def __init__(self):
+                self.value = "A"
+        boxes = [Box("a"), Box("a"), Box(1)]
+        other = Other()
+        print([later for i, box in enumerate(boxes) if isinstance(box.value, str)
+               if i == 0 or later == "A" if box.value.upper() == "A"
+               for later in ["A"]])
+        print([later for i, box in enumerate(boxes) if isinstance(box.value, str)
+               if i == 0 or later == "A" if box.value.upper() == "A"
+               for later in [box.other]])
+        print([later for i, box in enumerate(boxes) if isinstance(box.value, str)
+               if i == 0 or later == "A" if box.value.upper() == "A"
+               for later in [other.value]])
+        print([later for i, box in enumerate(boxes) if isinstance(box.value, str)
+               if i == 0 or later == i - 1 for word in [box.value.upper()] if word
+               for later in [i]])
+        print([later for i, box in enumerate(boxes)
+               for take in ([True] if i == 0 or later == "A" else [False])
+               if isinstance(box.value, str) and take and box.value.upper() == "A"
+               for item in ["A"] for later in [item]])
+    ''')
+
+
 def test_forward_capture_uses_the_assignment_preceding_its_source():
     assert_semantics('''
         from typing import Callable
