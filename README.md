@@ -347,8 +347,11 @@ wrapper that calls the method directly.
 
 A native JavaScript method accepting an `Iterable` needs dictionary keys.
 A Python override may iterate the dictionary more than once. If both
-methods have the same arity and need different conversions, narrow the
-receiver before passing the dictionary.
+methods have the same arity, PyJS can reject a call that passes a dictionary
+because it can't tell which conversion to use. A direct `Host().read(data)`
+selects the host method. With `host = Host()`, PyJS may also consider
+reachable overrides because a native constructor can return an existing
+object. Pass `list(data)` if both methods only need the keys.
 
 Node provisioning uses [sdkmgr](https://github.com/pyjs/sdkmgr), which reuses
 mise or nvm and installs the requested version only when necessary. Explicit

@@ -579,6 +579,38 @@ def test_super_constructor_method_keeps_runtime_owner_and_argument_order(descrip
     ''')
 
 
+@pytest.mark.parametrize("descriptor,params", [("classmethod", "cls, "), ("staticmethod", "")])
+def test_super_constructor_lookup_ignores_shadowing_local(descriptor, params):
+    assert_semantics(f'''
+        from pyjs import js
+        @js
+        def stop() -> int:
+            print(7)
+            raise ValueError("stop")
+        @js
+        class Parent:
+            def __init__(self):
+                self.n = 4
+
+            @{descriptor}
+            def total({params}x: int, y: int = 2) -> int:
+                return x + y
+        @js
+        class Child(Parent):
+            def __init__(self):
+                super().__init__()
+                try:
+                    print(super().total(x=stop()))
+                except ValueError:
+                    print(9)
+                Child = 3
+                print(Child)
+        def main():
+            Child()
+        main()
+    ''')
+
+
 def test_super_constructor_methods_before_parent_initialization():
     assert_semantics('''
         from typing import ClassVar
@@ -600,16 +632,26 @@ def test_super_constructor_methods_before_parent_initialization():
 
         @js
         class Child(Parent):
-            def __init__(self):
-                super().__init__(super().total(y=super().extra(y=3, x=1), x=2))
+            def __init__(self, Child: int, Parent: int):
+                total = super().total
+                super().__init__(super().total(y=super().extra(y=3, x=Parent), x=Child) + total(1))
 
         @js
         class Grandchild(Child):
             factor: ClassVar[int] = 7
         def main():
-            print(Child().value, Grandchild().value)
+            print(Child(2, 1).value, Grandchild(2, 1).value)
         main()
     ''')
+
+
+def assert_host_semantics(source, host, output):
+    with compile_source(source) as compilation:
+        actual = Node().run_javascript(host + compilation.javascript + '\n__pyjsEntry__.main();')
+    expected = run_python(source)
+    assert expected.returncode == actual.returncode == 0
+    assert expected.stderr == actual.stderr == ''
+    assert expected.stdout == actual.stdout == output
 
 
 @pytest.mark.parametrize("base,annotation", [("", "Host | Local"), ("", "Local | Host"), ("Host", "Host")])
@@ -638,18 +680,93 @@ def test_virtual_host_iteration_belongs_to_selected_method(base, annotation, arg
     host = "globalThis.Host = class { render(data, suffix) { return [...data].join('') + suffix; } };"
     same_arity = source.replace(" = '!'", "")
     for program in (source, same_arity.replace("{'a': 1}", "['a']")):
-        with compile_source(program) as compilation:
-            actual = Node().run_javascript(host + compilation.javascript + '\n__pyjsEntry__.main();')
-        expected = run_python(program)
-        assert expected.returncode == actual.returncode == 0
-        assert expected.stderr == actual.stderr == ''
-        assert expected.stdout == actual.stdout == 'aa?\na?\n'
+        assert_host_semantics(program, host, 'aa?\na?\n')
 
     with pytest.raises(CompilationError, match="incompatible iterable conversions") as error:
         with compile_source(same_arity):
             pass
     assert error.value.diagnostic.code == "PYJS2001"
     assert error.value.text.strip() == f"print(value.render({arguments}))"
+
+
+@pytest.mark.parametrize("base,annotation", [("", "Host | Local"), ("", "Local | Host"), ("Host", "Host")])
+@pytest.mark.parametrize("arguments", ["*pair", "['a'], *tail", "*head, ['b']", "*head, *tail"])
+def test_virtual_host_iterable_unpacking(base, annotation, arguments):
+    source = f'''
+        from collections.abc import Iterable
+        from pyjs import js
+        @js.native
+        class Host:
+            def combine(self, left: Iterable[str], right: Iterable[str]) -> str:
+                return ''.join(left) + ':' + ''.join(right)
+        @js
+        class Local({base}):
+            def combine(self, left: Iterable[str], right: Iterable[str]) -> str:
+                return ''.join(left) + ''.join(left) + ':' + ''.join(right) + ''.join(right)
+        @js
+        def check(value: {annotation}):
+            pair = [['a'], ['b']]
+            head = (pair[0],)
+            tail = [pair[1]]
+            print(value.combine({arguments}))
+        def main():
+            check(Local())
+            check(Host())
+        main()
+    '''
+    host = """globalThis.Host = class {
+        combine(left, right) { return [...left].join('') + ':' + [...right].join(''); }
+    };"""
+    assert_host_semantics(source, host, 'aa:bb\na:b\n')
+
+    mappings = source.replace("[['a'], ['b']]", "[{'a': 1}, {'b': 2}]")
+    with pytest.raises(CompilationError, match="incompatible iterable conversions") as error:
+        with compile_source(mappings):
+            pass
+    assert error.value.diagnostic.code == "PYJS2001"
+    assert error.value.text.strip() == f"print(value.combine({arguments}))"
+    if arguments == "*pair":
+        for erased in ("pair: list[object] = [{'a': 1}, {'b': 2}]",
+                       "pair: tuple[object, object] = ({'a': 1}, {'b': 2})"):
+            with pytest.raises(CompilationError, match="incompatible iterable conversions"):
+                with compile_source(source.replace("pair = [['a'], ['b']]", erased)):
+                    pass
+
+
+def test_virtual_host_mapping_outside_iterable_slot():
+    source = '''
+        from collections.abc import Iterable
+        from pyjs import js
+        @js.native
+        class Host:
+            def render(self, meta: dict[str, str], labels: Iterable[str]) -> str:
+                return meta['name'] + ''.join(labels)
+        @js
+        class Local:
+            def render(self, meta: dict[str, str], labels: Iterable[str]) -> str:
+                return meta['name'] + ''.join(labels) + ''.join(labels)
+        @js
+        def check(value: Host | Local):
+            meta = {'name': 'a'}
+            labels = ['b']
+            head = [meta]
+            tail = [labels]
+            pair = (meta, labels)
+            print(value.render(meta, *tail))
+            print(value.render(*head, labels))
+            print(value.render(*pair))
+        def main():
+            check(Local())
+            check(Host())
+        main()
+    '''
+    host = """globalThis.Host = class {
+        render(meta, labels) { return meta.get('name') + [...labels].join(''); }
+    };"""
+    assert_host_semantics(source, host, 'abb\n' * 3 + 'ab\n' * 3)
+    with pytest.raises(CompilationError, match="incompatible iterable conversions"):
+        with compile_source(source.replace("*pair", "*head, *tail")):
+            pass
 
 
 def test_virtual_override_super_call_uses_declared_method():

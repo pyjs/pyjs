@@ -923,6 +923,7 @@ class Transpiler(_Unparser):
         self.exporter = exporter
         self.temporary_index = 0
         self.virtual_method_cache = {}
+        self.parent_bindings = {}
         self.source_maps = source_maps
         self.include_object = include_object
         self.reference_object = reference_object
@@ -1099,6 +1100,7 @@ class Transpiler(_Unparser):
         transpiler.inline_bindings = self.inline_bindings
         transpiler.temporary_index = self.temporary_index
         transpiler.virtual_method_cache = self.virtual_method_cache
+        transpiler.parent_bindings = self.parent_bindings
         if isinstance(node, (ast.IfExp, ast.JoinedStr, ast.Await)):
             precedence = _Precedence.ATOM
         if precedence is not None:
@@ -1275,6 +1277,8 @@ class Transpiler(_Unparser):
                 )
             ):
                 self.generate_bind_method(init)
+        if parent := self.parent_bindings.pop(node.obj, None):
+            self.fill(f"const {parent} = globalThis.Object.getPrototypeOf({class_name});")
         if node.obj.client_defaults:
             self.fill(f"{class_name}.__pyjs_defaults__ = ")
             self.traverse(
@@ -2345,7 +2349,11 @@ class Transpiler(_Unparser):
             # In an instance body JS super selects the parent prototype.
             # A class method needs the lexical parent but the runtime class.
             if caller.name == "__init__" and not issubclass(caller.cls.py_obj, (CustomElement, ProxyElement)):
-                lookup = f"globalThis.Object.getPrototypeOf({javascript_identifier(caller.cls.name)})"
+                # Before super() there is no this, and a local may shadow
+                # either class name. Capture the parent in the module scope.
+                if caller.cls not in self.parent_bindings:
+                    self.parent_bindings[caller.cls] = self.temporary_name("parent")
+                lookup = self.parent_bindings[caller.cls]
                 owner = "new.target"
             else:
                 lookup, owner = "super.constructor", "this.constructor"
@@ -2480,6 +2488,41 @@ class Transpiler(_Unparser):
             return None
         return required, tuple(locations)
 
+    def conflicting_conversion(self, node, method, slots):
+        # Only a mapping reaching a slot with competing conventions matters.
+        names = {method.params[i].arg for i in slots if method.posonly_count <= i < len(method.params)}
+        if any(kw.arg is None or kw.arg in names and self.iterable_adapter_type(kw.value) is not None
+               for kw in node.keywords):
+            return True
+        # Count definite operands on both sides of a variable-sized pack.
+        # A Starred node carries the item type; fixed tuples retain each slot.
+        operands = []
+        for arg in node.args:
+            if isinstance(arg, ast.Starred):
+                pack = analyzed_value_type(arg.value)
+                if is_builtin_class(pack, "tuple") and not pack.tuple_variadic:
+                    operands.extend((False, self.needs_iterable_adapter(item, unpacked=True))
+                                    for item in pack.generic_types.values())
+                    continue
+                operands.append((True, self.needs_iterable_adapter(analyzed_value_type(arg), unpacked=True)))
+            else:
+                operands.append((False, self.iterable_adapter_type(arg) is not None))
+        remaining = sum(not spread for spread, _ in operands)
+        first = 0
+        variable = False
+        for spread, converts in operands:
+            variable |= spread
+            remaining -= not spread
+            last = len(method.params) - 1
+            if not variable:
+                last = first
+            elif method.vararg is None:
+                last -= remaining
+            if converts and any(first <= slot <= last for slot in slots):
+                return True
+            first += not spread
+        return False
+
     def method_conversions(self, node, variants):
         # The runtime adapter can distinguish emitted arities, not the order
         # of union members. Never hand a one-shot keys iterator to Python.
@@ -2490,11 +2533,7 @@ class Transpiler(_Unparser):
             previous = conversions.setdefault(required, slots)
             if previous == slots:
                 continue
-            layout = self.supplied_argument_layout(method, node)
-            supplied = [*node.args, *(kw.value for kw in node.keywords)]
-            different = previous ^ slots
-            if layout is None or any(location in different and self.iterable_adapter_type(value) is not None
-                                     for location, value in zip(layout[1], supplied, strict=True)):
+            if self.conflicting_conversion(node, method, previous ^ slots):
                 self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
                           "JavaScript virtual methods require incompatible iterable conversions",
                           help="Narrow the receiver before passing a mapping or an abstract iterable.")
@@ -2729,13 +2768,17 @@ class Transpiler(_Unparser):
             # returns a dict. Mixed/unknown receivers still need acquisition.
             return None
         value_type = analyzed_value_type(node)
-        if abstract_iterable(value_type) or any(
-            isinstance(member, TypedDictClass) or isinstance(member, Class)
-            and member.container.scope.is_builtins and member.generic_name == "dict"
+        return value_type if Transpiler.needs_iterable_adapter(value_type) else None
+
+    @staticmethod
+    def needs_iterable_adapter(value_type, *, unpacked=False):
+        # Unpacking may bypass per-parameter type checks. An erased pack
+        # item can still be a mapping at runtime.
+        return abstract_iterable(value_type) or any(
+            isinstance(member, TypedDictClass) or is_builtin_class(member, "dict")
+            or unpacked and (is_builtin_class(member, "object") or isinstance(member, TypeVariableClass))
             for member in get_type_members(value_type)
-        ):
-            return value_type
-        return None
+        )
 
     def traverse_iterable(self, node, *, allow_none=False):
         if (value_type := self.iterable_adapter_type(node)) is not None:
