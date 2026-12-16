@@ -23,10 +23,12 @@ def test_notification_capabilities_compile_to_native_static_reads():
             print(PushManager.supportedContentEncodings)
         ''',
         '''
+        import { print_value as $print_value } from './pyjs.python.js';
+
         export function main() {
             console.log(Notification.permission);
             console.log(Notification.maxActions);
-            console.log(PushManager.supportedContentEncodings);
+            console.log($print_value(PushManager.supportedContentEncodings));
         }
         ''',
     )

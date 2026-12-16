@@ -4,7 +4,7 @@ import importlib
 from collections.abc import Callable
 from pathlib import Path
 
-from pyjs.javascript.console import node_console, terminal_source
+from pyjs.javascript.console import NodeConsole, node_console, terminal_source
 from pyjs.javascript.transpiler import bundle_with_source_map, javascript_identifier
 
 
@@ -21,7 +21,7 @@ def build_node(entry: Callable, output: Path, *, export_name: str = "main",
     output = output.resolve()
     if output.suffix != ".cjs":
         raise ValueError("Node bundle output must end in .cjs")
-    with node_console.set(host := set()):
+    with node_console.set(host := NodeConsole()):
         generated, _ = bundle_with_source_map(
             entry, include_main=True, include_css=False, call_main=False,
             expose_entry=True, filename=output.name,
@@ -44,7 +44,7 @@ def build_node(entry: Callable, output: Path, *, export_name: str = "main",
             "  });\n}\n"
         )
     prefix = "#!/usr/bin/env node\n" if executable else ""
-    if "input" in host:
+    if host.terminal_input:
         prefix += terminal_source(commonjs=True)
     output.write_text(prefix + generated.javascript + suffix +
                       f"//# sourceMappingURL={output.name}.map\n", encoding="utf-8")

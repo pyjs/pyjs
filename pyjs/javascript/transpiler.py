@@ -24,7 +24,7 @@ from pyjs.tooling.npm import collect_npm_imports, module_npm_imports
 from pyjs.web.dom import Element as DOMElement
 from pyjs.web.domx import CustomElement, ProxyElement
 
-from .console import node_console
+from .console import javascript_host
 from .sourcemap import (
     GeneratedScope,
     SourceMap,
@@ -752,7 +752,7 @@ def _write_bundle(
         if module_javascript
     )
     if npm_imports:
-        if node_console.get() is not None:
+        if javascript_host() == "node":
             packages = ", ".join(dict.fromkeys(value.package.name for value in npm_imports))
             raise ValueError(
                 f"Node does not support managed browser npm imports: {packages}. "

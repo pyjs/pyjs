@@ -1,9 +1,24 @@
 from contextvars import ContextVar
+from dataclasses import dataclass
 
 from pyjs import js
 
-# Bundling a browser app must not silently introduce Node host dependencies.
+
+@dataclass
+class NodeConsole:
+    source_only: bool = False
+    terminal_input: bool = False
+
+
 node_console = ContextVar("node_console", default=None)
+
+
+def javascript_host() -> str | None:
+    # Source listings can inspect either host without building an executable.
+    console = node_console.get()
+    if console is None:
+        return "browser"
+    return None if console.source_only else "node"
 
 
 def terminal_source(*, commonjs: bool) -> str:

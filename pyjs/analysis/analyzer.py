@@ -12,7 +12,7 @@ from graphlib import CycleError, TopologicalSorter
 
 from pyjs import python as python_builtins
 from pyjs.decorators import is_empty_inline
-from pyjs.javascript.console import node_console, read_utf8_line
+from pyjs.javascript.console import javascript_host, node_console, read_utf8_line
 from pyjs.numeric import (
     ArrayFormat,
     NumericFormat,
@@ -16404,8 +16404,8 @@ class CallGraphVisitor(ast.NodeVisitor):
             child.visit(func.node)
 
     def check_host(self, node, name, required):
-        target = "browser" if node_console.get() is None else "node"
-        if required != target:
+        target = javascript_host()
+        if target is not None and required != target:
             path = []
             visitor = self
             while visitor is not None:
@@ -17451,7 +17451,7 @@ def finalize_javascript_analysis(root):
         isinstance(obj, Function) and obj.py_func is read_utf8_line and root in obj.visited
         for obj in root.compilation_objects
     ):
-        host.add("input")
+        host.terminal_input = True
 
 
 JS_ENVIRONMENT = AnalysisEnvironment(

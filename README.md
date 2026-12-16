@@ -350,8 +350,9 @@ pyjs --perf -c 'print(sum(range(10)))'
 ```
 
 Use `--json` for structured results or `--perf` to compare Python and generated
-JavaScript timing. DOM, WebGPU, and other browser APIs still run through an
-application or browser test.
+JavaScript timing. You can inspect browser or Node code with `--src` and
+`--src-all`. PyJS checks host compatibility when you build or run the program.
+Run DOM, WebGPU, and other browser APIs in an application or browser test.
 
 Application classes can define ordinary synchronous instance methods such as
 `__iadd__` for JavaScript augmented assignment. PyJS preserves operand order

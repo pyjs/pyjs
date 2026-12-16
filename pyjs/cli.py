@@ -22,7 +22,7 @@ from pyjs.analysis.diagnostics import CompilationError, format_compilation_error
 from pyjs.analysis.entry import prepare_entry
 from pyjs.docs.cli import add_parser as add_docs_parser
 from pyjs.docs.cli import run as run_docs
-from pyjs.javascript.console import node_console, terminal_source
+from pyjs.javascript.console import NodeConsole, node_console, terminal_source
 from pyjs.javascript.source import SourceCompilation, compile_source
 from pyjs.javascript.transpiler import (
     bundle_with_source_map,
@@ -360,13 +360,13 @@ def _direct_input(args, command_parser: argparse.ArgumentParser) -> DirectInput:
     return DirectInput(source, str(path), path.stem.replace("-", "_"), str(path.with_suffix(".js")))
 
 
-def _compile_direct(program: DirectInput) -> SourceCompilation:
+def _compile_direct(program: DirectInput, *, source_only: bool) -> SourceCompilation:
     source, entry = prepare_entry(program.source, program.filename, "main", allow_script=True)
-    with node_console.set(host := set()):
+    with node_console.set(host := NodeConsole(source_only=source_only)):
         compilation = compile_source(source, filename=program.filename,
                                      module_name=program.module_name if program.module_name != "__main__" else "__pyjs_main__",
                                      entry_point=entry, script_launcher=entry != "main")
-    return replace(compilation, terminal_input="input" in host)
+    return replace(compilation, terminal_input=host.terminal_input)
 
 
 def _executable_javascript(compilation: SourceCompilation, *, use_result=True) -> str:
@@ -409,11 +409,10 @@ def _direct(args, command_parser: argparse.ArgumentParser) -> int:
             return run(args, lambda: _direct_input(args, command_parser), command_parser)
         program = _direct_input(args, command_parser)
         with source_path(program, is_file=args.source not in (None, "-")):
-            compilation = _compile_direct(program)
+            compilation = _compile_direct(program, source_only=source_only)
     except Exception as error:
         return _compilation_error(error, args)
 
-    javascript = _executable_javascript(compilation, use_result=not args.perf)
     if source_only:
         _print_sources(
             program,
@@ -422,6 +421,7 @@ def _direct(args, command_parser: argparse.ArgumentParser) -> int:
             headings=args.src_all,
         )
         return 0
+    javascript = _executable_javascript(compilation, use_result=not args.perf)
     if args.perf:
         if compilation.terminal_input:
             command_parser.error("--perf cannot replay interactive input")

@@ -4536,7 +4536,8 @@ def _print(_arg_strs, _arg_types, _arg_formats, _keyword_strs, _starred_sources,
         objects.append(obj)
 
     args = ", ".join(objects)
-    terminal = "input" in (node_console.get() or ())
+    host = node_console.get()
+    terminal = host is not None and host.terminal_input
     if writer:
         options = ", ".join(f"{name}: {value}" for name, value in _keyword_strs.items())
         stream = ", {stream: __pyjs$console}" if terminal else ""

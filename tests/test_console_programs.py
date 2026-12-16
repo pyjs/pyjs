@@ -13,7 +13,7 @@ from textwrap import dedent, indent
 import pytest
 
 from pyjs.analysis.diagnostics import CompilationError
-from pyjs.javascript.console import node_console
+from pyjs.javascript.console import NodeConsole, node_console
 from pyjs.javascript.source import compile_source
 from pyjs.tooling.node import Node
 
@@ -1025,7 +1025,7 @@ def test_host_dependencies_follow_union_dispatch_but_not_other_entries(host, sym
         def node() -> str:
             return Local().label()
     ''')
-    with node_console.set(set() if host == "node" else None):
+    with node_console.set(NodeConsole() if host == "node" else None):
         with pytest.raises(CompilationError, match=message) as error:
             compile_source(source, filename="shared.py")
         assert error.value.filename == "shared.py"
@@ -1112,6 +1112,9 @@ def test_node_script_and_bundle_identify_managed_browser_dependencies(tmp_path, 
         assert bundled.returncode == 0, bundled.stderr
         assert "$example" not in output.read_text()
         return
+    listing = run(command("js", "--src-all", str(script)), cwd=tmp_path)
+    assert listing.returncode == 0, listing.stderr
+    assert b"import { $example } from './pyjs-vendor.js'" in listing.stdout
     for result in (direct, bundled):
         assert result.returncode == 2, result.stderr
         assert b"managed browser npm imports: example" in result.stderr
