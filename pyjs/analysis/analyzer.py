@@ -2527,15 +2527,19 @@ def without_docstring(statements: list[ast.stmt]) -> list[ast.stmt]:
     return statements
 
 
-def implied_conditions(test, when_true):
-    """Yield only the individual tests whose outcome this branch guarantees."""
+def implied_conditions(test, when_true, *, unavailable=None):
+    """Yield guaranteed outcomes, keeping independently analyzable subtrees intact."""
+    if unavailable is not None and unavailable.isdisjoint(expression_reads(test)):
+        # Even a true OR, which proves neither operand, can have effects.
+        yield test, when_true
+        return
     if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
-        yield from implied_conditions(test.operand, not when_true)
+        yield from implied_conditions(test.operand, not when_true, unavailable=unavailable)
     elif isinstance(test, ast.BoolOp):
         if isinstance(test.op, ast.And) == when_true:
             for value in test.values:
-                yield from implied_conditions(value, when_true)
-    else:
+                yield from implied_conditions(value, when_true, unavailable=unavailable)
+    elif unavailable is None:
         yield test, when_true
 
 
@@ -15426,20 +15430,32 @@ class InferenceVisitor(ast.NodeVisitor):
             return reader
 
         def prerequisites(later):
-            # A forward declaration needs only the writes feeding its
-            # iterable. This is a work filter; lexical lookup below decides
-            # whether any of those names actually refer to shared cells.
-            def reads(index):
-                return set(expression_reads(node.generators[index].iter))
-
-            needed = reads(later)
-            steps = set()
+            # A source feeding the declaration must resolve. Filter inputs
+            # can also affect it (e.g. __bool__ can mutate a guarded field),
+            # but must not create a cycle through the declaration itself.
+            needed = set(expression_reads(node.generators[later].iter))
+            filters = set()
+            required, optional = set(), set()
             for step in range(later - 1, entered, -1):
-                if step not in resolving and needed.intersection(writes[step]):
-                    steps.add(step)
+                if step in resolving:
+                    continue
+                generator = node.generators[step]
+                for test in generator.ifs:
+                    filters.update(expression_reads(test))
+                if not needed.isdisjoint(writes[step]):
+                    required.add(step)
                     needed.difference_update(writes[step])
-                    needed.update(reads(step))
-            return steps
+                    needed.update(expression_reads(generator.iter))
+                    filters.difference_update(writes[step])
+                elif not filters.isdisjoint(writes[step]):
+                    optional.add(step)
+                    filters.difference_update(writes[step])
+                    filters.update(expression_reads(generator.iter))
+            return required, optional
+
+        def filter_condition(reader, test, outcome=True):
+            condition = reader.truth_test(test, reader.visit(test))
+            return condition, reader.narrow_for_condition(test, outcome)
 
         def resolve(name):
             if name in targets:
@@ -15448,20 +15464,20 @@ class InferenceVisitor(ast.NodeVisitor):
                 # be analyzed in its own clause, after any intervening loops.
                 reader = visitor.child_visitor(LocalScope(visitor.scope))
                 unavailable = {root for root, first in targets.items() if first > entered}
-                steps = prerequisites(later)
+                required, optional = prerequisites(later)
                 for step in range(entered, later):
+                    generator = node.generators[step]
                     if step > entered:
-                        intermediate = source(step, reader)[1] if step in steps else None
+                        available = step in optional and unavailable.isdisjoint(expression_reads(generator.iter))
+                        intermediate = source(step, reader)[1] if step in required or available else None
                         reader = enter(reader, step, intermediate)
                         if intermediate is None:
                             unavailable.update(writes[step])
                         else:
                             unavailable.difference_update(writes[step])
-                    for test in node.generators[step].ifs:
-                        # Exclude only proofs that depend on an unresolved cell.
-                        for term, outcome in implied_conditions(test, True):
-                            if unavailable.isdisjoint(expression_reads(term)):
-                                reader = reader.narrow_for_condition(term, outcome)
+                    for test in generator.ifs:
+                        for term, outcome in implied_conditions(test, True, unavailable=unavailable):
+                            _, reader = filter_condition(reader, term, outcome)
                 _, protocol = source(later, reader)
                 comprehension_scope.shared.add(name)
                 # Unpacking must not install siblings before the real write.
@@ -15481,11 +15497,9 @@ class InferenceVisitor(ast.NodeVisitor):
             target = visitor.visit(generator_node.target)
             entered = index
             conditions = []
-            for condition in generator_node.ifs:
-                conditions.append(visitor.truth_test(condition, visitor.visit(condition)))
-                # Later filters, inner sources and the result execute only
-                # after this filter passed. Keep their ordinary flow proofs.
-                visitor = visitor.narrow_for_condition(condition, True)
+            for test in generator_node.ifs:
+                condition, visitor = filter_condition(visitor, test)
+                conditions.append(condition)
             generator = ast.comprehension(
                 target=target,
                 iter=iter_node,

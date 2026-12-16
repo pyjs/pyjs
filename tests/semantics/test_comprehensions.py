@@ -94,6 +94,31 @@ def test_forward_lookup_keeps_independent_guards_under_negation():
     ''')
 
 
+def test_forward_lookup_keeps_field_guards_across_scalar_filter_effects():
+    assert_semantics('''
+        from pyjs import js
+        @js
+        class Box:
+            def __init__(self, value: int | str):
+                self.value = value
+        boxes = [Box("a"), Box(1)]
+        print([later for i, y in enumerate(["a", "b"]) if i == 0 or later == "A"
+               for box in boxes for flag in [False] for skip in [flag]
+               if not (not isinstance(box.value, str) or skip)
+               for y in [box.value.upper()] for later in [y]])
+        print([later for i in [0, 1] if i == 0 or later == "A" for box in boxes
+               if isinstance(box.value, str) if not False if i != 2
+               for later in [box.value.upper()]])
+        print([later for i in [0, 1] for box in boxes for skip in [False]
+               if (i == 0 or later == "A") and isinstance(box.value, str) and (skip or i < 2)
+               for later in [box.value.upper()]])
+        print([later for i in [0, 1] if i == 0 or later == "A"
+               for skip in ([False] if i == 0 or later == "A" else [True])
+               for box in boxes if not skip and isinstance(box.value, str)
+               for later in [box.value.upper()]])
+    ''')
+
+
 def test_forward_capture_uses_the_assignment_preceding_its_source():
     assert_semantics('''
         from typing import Callable

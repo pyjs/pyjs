@@ -1248,6 +1248,45 @@ def test_forward_comprehension_only_formats_values_passing_the_filter(tmp_path, 
     assert (actual.returncode, actual.stdout, actual.stderr) == (0, expected.stdout, b"")
 
 
+@pytest.mark.parametrize("skip, output", [("False", b"first"), ("Switch(box)", b"second>A")])
+def test_forward_comprehension_capture_accounts_for_truth_effects(tmp_path, skip, output):
+    script = callback_script(tmp_path, f"""\
+        from typing import Callable
+
+        @js
+        class Switch:
+            def __init__(self, box: Sink):
+                self.box = box
+
+            def __bool__(self) -> bool:
+                self.box.item = Second()
+                return False
+
+        @js
+        def save(reads: list[Callable[[], str]], read: Callable[[], str]) -> bool:
+            reads.append(read)
+            return True
+
+        def main() -> None:
+            reads: list[Callable[[], str]] = []
+            results = [1 for i in [0, 1] if save(reads, lambda: str(later))
+                       for box in [Sink(First())] for skip in [{skip}]
+                       if not (not isinstance(box.item, First) or skip)
+                       for value in [box.item] for later in [value]]
+            print(len(results))
+            print(reads[0]())
+    """)
+    for argv in ([sys.executable, str(script)], command("js", str(script))):
+        result = run(argv, b"A\n")
+        assert (result.returncode, result.stdout.splitlines(), result.stderr) == (0, [b"2", output], b"")
+    if skip == "False":
+        with compile_source(script.read_text()) as web:
+            assert "second>" not in web.javascript
+    else:
+        with pytest.raises(CompilationError, match="input.*terminal"):
+            compile_source(script.read_text())
+
+
 @pytest.mark.parametrize("body, prefix", [
     ("""\
         values: list[First | Second] = [Second()]
