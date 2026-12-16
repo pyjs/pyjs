@@ -2457,17 +2457,23 @@ class Transpiler(_Unparser):
             bool(method.vararg is not None and (method.defaults or method.kwonlyargs or method.kwarg)))
 
     @staticmethod
-    def supplied_argument_layout(method, node):
+    def positional_limit(method, node):
+        # A position supplied by name cannot also come from a valid *pack.
+        names = {keyword.arg for keyword in node.keywords}
+        return next((index for index, param in enumerate(method.params)
+                     if index >= method.posonly_count and param.arg in names), None)
+
+    @staticmethod
+    def supplied_argument_layout(method, node, count):
         if (method.inline_decorator is not None
-                or len(node.args) > len(method.params)
-                or any(isinstance(arg, ast.Starred) for arg in node.args)
+                or count > len(method.params)
                 or any(keyword.arg is None for keyword in node.keywords)):
             return None
         required = len(method.params) - len(method.defaults)
         locations = [index if index < required else (
             f"${index}" if index < method.posonly_count else method.params[index].arg)
-            for index in range(len(node.args))]
-        bound = set(range(len(node.args)))
+            for index in range(count)]
+        bound = set(range(count))
         keyword_names = {keyword.arg for keyword in node.keywords}
         for named in node.keywords:
             index = next((index for index, param in enumerate(method.params)
@@ -2495,10 +2501,16 @@ class Transpiler(_Unparser):
                for kw in node.keywords):
             return True
         # Count definite operands on both sides of a variable-sized pack.
-        # A Starred node carries the item type; fixed tuples retain each slot.
+        # Literal packs retain individual operands, even when their inferred
+        # item type is a union. Don't flatten their evaluation in the output.
         operands = []
-        for arg in node.args:
+        pending = [(arg, False) for arg in reversed(node.args)]
+        while pending:
+            arg, unpacked = pending.pop()
             if isinstance(arg, ast.Starred):
+                if isinstance(arg.value, (ast.List, ast.Tuple)):
+                    pending.extend((item, True) for item in reversed(arg.value.elts))
+                    continue
                 pack = analyzed_value_type(arg.value)
                 if is_builtin_class(pack, "tuple") and not pack.tuple_variadic:
                     operands.extend((False, self.needs_iterable_adapter(item, unpacked=True))
@@ -2506,7 +2518,10 @@ class Transpiler(_Unparser):
                     continue
                 operands.append((True, self.needs_iterable_adapter(analyzed_value_type(arg), unpacked=True)))
             else:
-                operands.append((False, self.iterable_adapter_type(arg) is not None))
+                operands.append((False, self.iterable_adapter_type(arg, unpacked=unpacked) is not None))
+        limit = self.positional_limit(method, node)
+        if limit is None and method.vararg is None:
+            limit = len(method.params)
         remaining = sum(not spread for spread, _ in operands)
         first = 0
         variable = False
@@ -2516,8 +2531,8 @@ class Transpiler(_Unparser):
             last = len(method.params) - 1
             if not variable:
                 last = first
-            elif method.vararg is None:
-                last -= remaining
+            elif limit is not None:
+                last = limit - remaining - 1
             if converts and any(first <= slot <= last for slot in slots):
                 return True
             first += not spread
@@ -2549,23 +2564,34 @@ class Transpiler(_Unparser):
                            for method in variants}) == 1
         if same_layout and not node.keywords:
             return False
-        supplied_layouts = {self.supplied_argument_layout(method, node) for method in variants}
+        starred = any(isinstance(arg, ast.Starred) for arg in node.args)
+        if not same_layout and (starred or any(keyword.arg is None for keyword in node.keywords)):
+            self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
+                      "JavaScript virtual calls with changing calling conventions cannot unpack arguments")
+        count = len(node.args)
+        if starred:
+            # A named required parameter fixes the exact length of the
+            # positional prefix, regardless of the number of * expressions.
+            method = variants[0]
+            limit = self.positional_limit(method, node)
+            if limit is None or limit >= len(method.params) - len(method.defaults):
+                return False
+            count = limit
+        supplied_layouts = {self.supplied_argument_layout(method, node, count) for method in variants}
         # Equal destinations are not enough: direct lowering lifts required
         # keywords ahead of options, which can reorder effects and exceptions.
         if None not in supplied_layouts and len(supplied_layouts) == 1:
             required, locations = supplied_layouts.pop()
             positional = tuple(locations.index(index) for index in range(required))
             options = {key: index for index, key in enumerate(locations) if isinstance(key, str)}
-            native_keywords = len(node.args) < required and any(conversions.values())
-            if not native_keywords and (*positional, *options.values()) == tuple(range(len(locations))):
+            native_keywords = count < required and any(conversions.values())
+            in_order = (*positional, *options.values()) == tuple(range(len(locations)))
+            if not starred and not native_keywords and in_order:
                 return False
-            return self.emit_virtual_method_call(node, {required: (positional, options, set())}, conversions)
+            return self.emit_virtual_method_call(node, {required: (positional, options, set())}, conversions,
+                                                 packed_count=count if starred else None)
         if same_layout and None in supplied_layouts:
             return False
-        if (any(isinstance(arg, ast.Starred) for arg in node.args)
-                or any(keyword.arg is None for keyword in node.keywords)):
-            self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
-                      "JavaScript virtual calls with changing calling conventions cannot unpack arguments")
         layouts = {}
         supplied = list(node.args) + [keyword.value for keyword in node.keywords]
         for method in variants:
@@ -2614,11 +2640,25 @@ class Transpiler(_Unparser):
                 layouts[required] = positional, options, omitted
         return self.emit_virtual_method_call(node, layouts, conversions)
 
-    def emit_virtual_method_call(self, node, layouts, conversions):
-        supplied = list(node.args) + [keyword.value for keyword in node.keywords]
+    def emit_virtual_method_call(self, node, layouts, conversions, *, packed_count=None):
         function = self.temporary_name("method")
-        arguments = [self.temporary_name("argument") for _ in supplied]
-        self.write("((" + ", ".join([function, *arguments]) + ") => ")
+        pack = self.temporary_name("pack") if packed_count is not None else None
+        sources = [] if pack else list(node.args)
+        sources.extend(keyword.value for keyword in node.keywords)
+        arguments = [self.temporary_name("argument") for _ in sources]
+        parameters = [function, pack] if pack else [function]
+        self.write("((" + ", ".join(parameters + arguments) + ") => ")
+        if pack:
+            self.write("{ ")
+            if deferred_star(node):
+                # Evaluate the source before keywords, but iterate it only
+                # after they succeed. Other spreads were expanded in place.
+                adapter = self.iterable_adapter_type(node.args[0].value)
+                source = iterable_source(pack, adapter) if adapter else pack
+                self.write(f"{pack} = [...{source}]; ")
+            self.write(f"if ({pack}.length !== {packed_count}) throw new TypeError('Invalid positional count'); return ")
+            arguments = [f"{pack}[{index}]" for index in range(packed_count)] + arguments
+        supplied = [None] * (packed_count or 0) + sources
         for branch, (required, (positional, options, _)) in enumerate(sorted(layouts.items())):
             if branch < len(layouts) - 1:
                 self.write(f"{function}.length === {required} ? ")
@@ -2627,9 +2667,11 @@ class Transpiler(_Unparser):
                 if slot:
                     self.write(", ")
                 value = arguments[index]
-                if (slot in conversions[required]
-                        and (value_type := self.iterable_adapter_type(supplied[index])) is not None):
-                    value = iterable_source(value, value_type, allow_none=True)
+                if slot in conversions[required]:
+                    if supplied[index] is None:
+                        value = dynamic_iterable_source(value, allow_none=True)
+                    elif (value_type := self.iterable_adapter_type(supplied[index])) is not None:
+                        value = iterable_source(value, value_type, allow_none=True)
                 self.write(value)
             if options:
                 if positional:
@@ -2639,11 +2681,20 @@ class Transpiler(_Unparser):
             self.write(")")
             if branch < len(layouts) - 1:
                 self.write(" : ")
+        if pack:
+            self.write("; }")
         self.write(")(")
         # Bind before evaluating operands, as Python acquires the bound method
         # first. Argument awaits remain in the caller, not inside an adapter.
         self.write(self.bound_method_source(node.func, adapt=False))
-        for source in supplied:
+        if pack:
+            self.write(", ")
+            if deferred_star(node):
+                self.visit_call_arg(node.args[0].value)
+            else:
+                with self.delimit("[", "]"):
+                    self.interleave(lambda: self.write(", "), self.visit_call_arg, node.args)
+        for source in sources:
             self.write(", ")
             self.visit_call_arg(source)
         self.write(")")
@@ -2748,7 +2799,7 @@ class Transpiler(_Unparser):
         self.write(")")
 
     @staticmethod
-    def iterable_adapter_type(node):
+    def iterable_adapter_type(node, *, unpacked=False):
         # An abstract Iterable may hide a dict (Map in JS). Keep its source
         # identity and acquire keys only at iteration, evaluating it once.
         function = analyzed_value_object(node.func) if isinstance(node, Call) else None
@@ -2768,7 +2819,7 @@ class Transpiler(_Unparser):
             # returns a dict. Mixed/unknown receivers still need acquisition.
             return None
         value_type = analyzed_value_type(node)
-        return value_type if Transpiler.needs_iterable_adapter(value_type) else None
+        return value_type if Transpiler.needs_iterable_adapter(value_type, unpacked=unpacked) else None
 
     @staticmethod
     def needs_iterable_adapter(value_type, *, unpacked=False):

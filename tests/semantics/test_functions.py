@@ -522,6 +522,7 @@ def test_native_host_optional_iterable_preserves_absence(source_type, expression
 
 @pytest.mark.parametrize("call,trace", [
     ("receiver().combine(*pack('a'), separator(), *pack('b'))", "receiver\na\nseparator\nb\n"),
+    ("receiver().combine(*pack('a'), right=pack('b')[0], separator=separator())", "receiver\na\nb\nseparator\n"),
     ("Host().combine(right=pack('b')[0], separator=separator(), left=pack('a')[0])", "b\nseparator\na\n"),
     ("receiver().combine(right=pack('b')[0], separator=separator(), left=pack('a')[0])", "receiver\nb\nseparator\na\n"),
 ])

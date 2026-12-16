@@ -690,7 +690,9 @@ def test_virtual_host_iteration_belongs_to_selected_method(base, annotation, arg
 
 
 @pytest.mark.parametrize("base,annotation", [("", "Host | Local"), ("", "Local | Host"), ("Host", "Host")])
-@pytest.mark.parametrize("arguments", ["*pair", "['a'], *tail", "*head, ['b']", "*head, *tail"])
+@pytest.mark.parametrize("arguments", [
+    "*pair", "['a'], *tail", "*head, ['b']", "*head, *tail", "*head, right=pair[1]",
+])
 def test_virtual_host_iterable_unpacking(base, annotation, arguments):
     source = f'''
         from collections.abc import Iterable
@@ -733,7 +735,8 @@ def test_virtual_host_iterable_unpacking(base, annotation, arguments):
                     pass
 
 
-def test_virtual_host_mapping_outside_iterable_slot():
+@pytest.mark.parametrize("base,annotation", [("", "Host | Local"), ("", "Local | Host"), ("Host", "Host")])
+def test_virtual_host_mapping_outside_iterable_slot(base, annotation):
     source = '''
         from collections.abc import Iterable
         from pyjs import js
@@ -755,18 +758,61 @@ def test_virtual_host_mapping_outside_iterable_slot():
             print(value.render(meta, *tail))
             print(value.render(*head, labels))
             print(value.render(*pair))
+            print(value.render(*[meta, labels]))
+            print(value.render(*[meta], *[labels]))
+            print(value.render(*[meta, *[labels]]))
+            print(value.render(*head, labels=labels))
+            print(value.render(*(), labels=labels, meta=meta))
         def main():
             check(Local())
             check(Host())
         main()
     '''
+    source = source.replace("class Local:", f"class Local({base}):").replace("Host | Local", annotation)
     host = """globalThis.Host = class {
         render(meta, labels) { return meta.get('name') + [...labels].join(''); }
     };"""
-    assert_host_semantics(source, host, 'abb\n' * 3 + 'ab\n' * 3)
-    with pytest.raises(CompilationError, match="incompatible iterable conversions"):
-        with compile_source(source.replace("*pair", "*head, *tail")):
-            pass
+    assert_host_semantics(source, host, 'abb\n' * 8 + 'ab\n' * 8)
+    for conflict in ("*head, *tail", "*[meta, meta]", "*[meta], labels=meta"):
+        with pytest.raises(CompilationError, match="incompatible iterable conversions"):
+            with compile_source(source.replace("*pair", conflict)):
+                pass
+
+
+def test_starred_method_consumes_a_lone_pack_after_required_keywords():
+    assert_semantics('''
+        import asyncio
+        from pyjs import js
+
+        @js
+        class Pair:
+            def show(self, first: int, last: int, suffix: str = "!"):
+                print(first, last, suffix)
+
+        @js
+        def change(items: list[int]) -> int:
+            items[0] = 2
+            return 3
+
+        @js
+        async def later(items: list[int]) -> int:
+            return change(items)
+
+        @js
+        async def main() -> None:
+            pair = Pair()
+            items = [1]
+            pair.show(*items, *(), last=change(items))
+            items[0] = 1
+            pair.show(*items, suffix="?", last=await later(items))
+            items.append(4)
+            try:
+                pair.show(*items, last=change(items))
+            except TypeError:
+                print("duplicate")
+
+        asyncio.run(main())
+    ''')
 
 
 def test_virtual_override_super_call_uses_declared_method():
