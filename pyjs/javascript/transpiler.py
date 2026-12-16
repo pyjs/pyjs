@@ -2336,21 +2336,23 @@ class Transpiler(_Unparser):
         if not isinstance(node, Attribute) or not isinstance(node.obj, Function):
             return None
         method = node.obj
-        if method.cls is None or method.is_staticmethod:
+        if method.cls is None:
             return None
         is_super = self.is_super_member(node)
         receiver_type = analyzed_value_object(node.value)
-        if isinstance(receiver_type, Class) and not method.is_classmethod and not is_super:
+        if isinstance(receiver_type, Class) and not method.is_static and not is_super:
             return None
-        if adapt and len({len(variant.params) - len(variant.defaults)
-                          for variant in self.virtual_method_variants(node)}) > 1:
+        variants = self.virtual_method_variants(node) if adapt else ()
+        if len({len(variant.params) - len(variant.defaults) for variant in variants}) > 1:
             self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
                       "JavaScript bound method values cannot mix calling conventions",
                       help="Call the method directly inside a fixed-arity wrapper.")
+        if adapt and method.is_staticmethod and not any(variant.is_classmethod for variant in variants):
+            return None
         receiver = "this" if is_super else self.isolated_visit(node.value)
         simple = is_super or isinstance(node.value, ast.Name)
         owner = receiver if simple else "$receiver"
-        if method.is_classmethod and isinstance(receiver_type, Instance):
+        if method.is_static and isinstance(receiver_type, Instance) and not is_super:
             owner += ".constructor"
         member = "[Symbol.iterator]" if node.attr == "__iter__" else f".{node.attr}"
         source = ("super" if is_super else owner) + member
@@ -2369,14 +2371,15 @@ class Transpiler(_Unparser):
         if not isinstance(node, Attribute) or not isinstance(node.obj, Function):
             return ()
         method = node.obj
-        if (method.cls is None or method.is_static or method.is_property
+        if (method.cls is None or method.is_property
                 or method.is_property_setter or method.name == "__init__"
                 or method.cls.container.scope.is_builtins
                 or method.inline_decorator is not None
-                or self.is_super_member(node)
-                or isinstance(analyzed_value_object(node.value), Class)):
+                or not CallGraphVisitor.is_virtual_method_reference(node)):
             return ()
-        members = get_type_members(analyzed_value_type(node.value))
+        receiver = analyzed_value_object(node.value)
+        # cls is typed as type[Base], but overrides live on subclasses of Base.
+        members = [receiver] if isinstance(receiver, Class) else get_type_members(analyzed_value_type(node.value))
         roots = (self.current_function or self.entry_point).visited
         # Emission sees a finalized reachable graph. Keep repeated call sites
         # from rescanning that graph; isolated expression emitters share this.
@@ -2396,11 +2399,11 @@ class Transpiler(_Unparser):
         return result
 
     @staticmethod
-    def method_argument_layout(method):
+    def method_argument_layout(method, *, keywords):
         required = len(method.params) - len(method.defaults)
         return (required, tuple(
             f"${index}" if index < method.posonly_count else param.arg
-            for index, param in enumerate(method.params) if index >= required
+            for index, param in enumerate(method.params) if keywords or index >= required
         ), method.vararg is not None,
             # Extra keyword-only names do not move fixed positional arguments.
             # With *args, however, adding an options slot shifts the rest pack.
@@ -2408,7 +2411,7 @@ class Transpiler(_Unparser):
 
     @staticmethod
     def supplied_argument_layout(method, node):
-        if (method.is_static or method.inline_decorator is not None
+        if (method.inline_decorator is not None
                 or len(node.args) > len(method.params)
                 or any(isinstance(arg, ast.Starred) for arg in node.args)
                 or any(keyword.arg is None for keyword in node.keywords)):
@@ -2440,7 +2443,11 @@ class Transpiler(_Unparser):
 
     def visit_virtual_method_call(self, node):
         variants = self.virtual_method_variants(node.func)
-        if len({self.method_argument_layout(method) for method in variants}) < 2:
+        if not variants:
+            return False
+        same_layout = len({self.method_argument_layout(method, keywords=bool(node.keywords))
+                           for method in variants}) == 1
+        if same_layout and not node.keywords:
             return False
         supplied_layouts = {self.supplied_argument_layout(method, node) for method in variants}
         # Equal destinations are not enough: direct lowering lifts required
@@ -2452,6 +2459,8 @@ class Transpiler(_Unparser):
             if (*positional, *options.values()) == tuple(range(len(locations))):
                 return False
             return self.emit_virtual_method_call(node, {required: (positional, options, set())})
+        if same_layout and None in supplied_layouts:
+            return False
         if (any(isinstance(arg, ast.Starred) for arg in node.args)
                 or any(keyword.arg is None for keyword in node.keywords)):
             self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
@@ -2460,7 +2469,7 @@ class Transpiler(_Unparser):
         supplied = list(node.args) + [keyword.value for keyword in node.keywords]
         for method in variants:
             if (method.vararg is not None or method.kwarg is not None or method.kwonlyargs
-                    or method.is_static or method.inline_decorator is not None
+                    or method.inline_decorator is not None
                     or method.has_source_decorator or len(node.args) > len(method.params)):
                 self.fail(node, DiagnosticCode.UNSUPPORTED_SYNTAX,
                           "JavaScript virtual calls with changing calling conventions require fixed ordinary parameters")

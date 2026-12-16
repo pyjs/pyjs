@@ -16214,10 +16214,11 @@ class CallGraphVisitor(ast.NodeVisitor):
             return False
         return isinstance(target.obj, Class) and not (isinstance(target, Name) and target.class_receiver)
 
-    def is_virtual_method_reference(self, node):
+    @classmethod
+    def is_virtual_method_reference(cls, node):
         return (isinstance(node, ast.Attribute) and node.obj.is_method
                 and not getattr(node, "exact_receiver", False)
-                and not self.fixed_lookup(node.value))
+                and not cls.fixed_lookup(node.value))
 
     def is_virtual_field_reference(self, node):
         return (isinstance(node, ast.Attribute) and isinstance(node.obj, Instance)

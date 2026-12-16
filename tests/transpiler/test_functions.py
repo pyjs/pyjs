@@ -71,6 +71,65 @@ def test_virtual_override_defaulted_operand_abi():
     ''')
 
 
+def test_only_dynamic_class_lookup_adapts_override_arguments():
+    assert_module_analysis_transpile('''
+        from pyjs import js
+        @js
+        class Base:
+            @classmethod
+            def check(cls) -> int:
+                return cls.compute(2) + Base.compute(3)
+            @classmethod
+            def compute(cls, n: int) -> int:
+                return n
+        @js
+        class Child(Base):
+            @classmethod
+            def compute(cls, n: int = 5) -> int:
+                return super().compute(n)
+        def main() -> int:
+            return Child.check()
+    ''', '''
+        class Base:
+
+            def check() -> int:
+                return this.[Base]compute(2).[int]__add__!(Base.[Base]compute(3))
+
+            def compute(n: int) -> int:
+                return n
+
+        class Child(Base):
+
+            def compute(n: int=5) -> int:
+                return super().[Base]compute(n)
+
+        def main() -> int:
+            return Child.[Base]check()
+    ''', '''
+        export class Base {
+
+            static check() {
+                return (($method0, $argument1) => $method0.length === 0 ? $method0({['n']: $argument1}) : $method0($argument1))(this.compute.bind(this), 2) + Base.compute(3);
+            }
+
+            static compute(n) {
+                return n;
+            }
+        }
+
+        export class Child extends Base {
+
+            static compute({ n=5} = {}) {
+                return super.compute(n);
+            }
+        }
+
+        export function main() {
+            return Child.check();
+        }
+    ''')
+
+
 def test_virtual_override_unused_defaults_preserve_direct_emission():
     assert_module_analysis_transpile('''
         from pyjs import js

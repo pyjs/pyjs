@@ -49,6 +49,148 @@ def test_inherited_class_method_preserves_the_requested_subclass(expression):
     ''')
 
 
+@pytest.mark.parametrize("method,receiver,parent", [
+    ("classmethod", "cls, ", "super()"),
+    ("staticmethod", "", "Base"),
+])
+@pytest.mark.parametrize("call", ["cls.clear(alias, True)", "cls.clear(alias, enabled=True)",
+                                  "cls().clear(alias, True)"])
+def test_inherited_override_receives_supplied_argument(method, receiver, parent, call):
+    assert_semantics(f'''
+        from pyjs import js
+
+        @js
+        class Box:
+            def __init__(self):
+                self.item: int | None = 8
+
+        @js
+        class Base:
+            @classmethod
+            def check(cls, box: Box) -> int:
+                alias = box
+                if box.item is not None:
+                    {call}
+                    if box.item is None:
+                        return 17
+                return 8
+
+            @{method}
+            def clear({receiver}box: Box, enabled: bool) -> None:
+                if enabled:
+                    box.item = None
+
+        @js
+        class Child(Base):
+            @{method}
+            def clear({receiver}box: Box, enabled: bool = False) -> None:
+                {parent}.clear(box, enabled)
+
+        def main():
+            print(Base.check(Box()), Child.check(Box()))
+        main()
+    ''')
+
+
+@pytest.mark.parametrize("method,receiver", [("classmethod", "cls, "), ("staticmethod", "")])
+def test_saved_class_override_requires_compatible_calling_conventions(method, receiver):
+    source = f'''
+        from pyjs import js
+        @js
+        class Base:
+            @classmethod
+            def check(cls) -> int:
+                callback = cls.compute
+                return callback(2)
+            @{method}
+            def compute({receiver}n: int) -> int:
+                return n
+        @js
+        class Child(Base):
+            @{method}
+            def compute({receiver}n: int = 5) -> int:
+                return n * 3
+        def main():
+            print(Base.check(), Child.check())
+        main()
+    '''
+    assert_semantics(source.replace(" = 5", ""))
+    with pytest.raises(CompilationError, match="bound method.*calling conventions"):
+        with compile_source(source):
+            pass
+
+
+@pytest.mark.parametrize("setup,call,default", [
+    ("", "cls().compute(second=arg(2), first=arg(1))", " = 42"),
+    ("", "cls().compute(second=arg(2), first=arg(1))", ""),
+    ("callback = cls.compute", "callback(1, 2)", ""),
+])
+def test_static_override_binds_the_runtime_class_before_arguments(setup, call, default):
+    assert_semantics(f'''
+        from typing import ClassVar
+        from pyjs import js
+
+        @js
+        def arg(n: int) -> int:
+            print(n)
+            return n
+
+        @js
+        class Base:
+            factor: ClassVar[int] = 2
+
+            def __init__(self):
+                print("receiver")
+
+            @classmethod
+            def check(cls) -> int:
+                {setup}
+                return {call}
+
+            @staticmethod
+            def compute(first: int, second: int) -> int:
+                return first + second
+
+        @js
+        class Child(Base):
+            factor: ClassVar[int] = 7
+
+            @classmethod
+            def compute(cls, first: int, second: int{default}) -> int:
+                return first + second * cls.factor
+
+        def main():
+            print(Base.check(), Child.check())
+        main()
+    ''')
+
+
+def test_inherited_class_override_reorders_required_parameters():
+    source = '''
+        from pyjs import js
+        @js
+        class Base:
+            @classmethod
+            def check(cls) -> int:
+                return cls.compute(first=1, second=2)
+            @classmethod
+            def compute(cls, first: int, second: int) -> int:
+                return first + second
+        @js
+        class Child(Base):
+            @classmethod
+            def compute(cls, second: int, first: int) -> int:
+                return first + second * 7
+        def main():
+            print(Base.check(), Child.check())
+        main()
+    '''
+    assert_semantics(source.replace("first=1, second=2", "1, 2"))
+    with pytest.raises(CompilationError, match="ambiguous argument layouts"):
+        with compile_source(source):
+            pass
+
+
 @pytest.mark.parametrize("argument", ["2", "other=2"])
 @pytest.mark.parametrize("default", ["", " = 5"])
 def test_virtual_override_optional_operand(argument, default):
