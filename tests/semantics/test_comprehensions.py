@@ -37,6 +37,19 @@ def test_forward_lookup_keeps_the_previous_item_and_evaluates_the_source_once():
     ''')
 
 
+def test_forward_lookup_keeps_nested_sources_in_their_own_scope():
+    assert_semantics('''
+        from pyjs import js
+        @js
+        def collect(len: str) -> list[str]:
+            return [later for i in [0, 1] if i == 0 or later == "a0"
+                    for later in [value + str(i) for value in [len]]]
+        print(collect("a"), collect("b"))
+        print([later for i in [0, 1] if i == 0 or later == 1
+               for later in [len([j for j in [0, 1] if j <= i])]])
+    ''')
+
+
 def test_comprehension_shadowing_and_forward_reads_do_not_share_unrelated_targets():
     assert_semantics('''
         print([x for x in [1] for i in [1, 2] if [1 for x in [1]] for x in ["done"]])

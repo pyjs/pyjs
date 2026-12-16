@@ -2546,6 +2546,9 @@ class LambdaScope(LocalScope):
     pass
 
 
+COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
 def expression_reads(node, bound=frozenset()):
     """Names resolved outside the expression's own lexical scopes."""
     if isinstance(node, ast.Name):
@@ -2557,7 +2560,7 @@ def expression_reads(node, bound=frozenset()):
         parameters = {arg.arg for arg in ast.iter_child_nodes(node.args) if isinstance(arg, ast.arg)}
         yield from expression_reads(node.body, bound | parameters)
         return
-    if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+    if isinstance(node, COMPREHENSIONS):
         yield from expression_reads(node.generators[0].iter, bound)
         local = bound | {part.id for clause in node.generators for part in ast.walk(clause.target)
                          if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Store)}
@@ -2641,6 +2644,7 @@ class InferenceVisitor(ast.NodeVisitor):
         self.flow_widenings: dict[tuple, set[str]] = {}
         self.pending_flow_widenings: dict[tuple, set[str]] = {}
         self.written_names: dict[ast.AST, frozenset[str]] = {}
+        self.forward_protocols: dict[ast.expr, IterableProtocol] | None = None
 
     def visit(self, node):
         result = super().visit(node)
@@ -3991,6 +3995,7 @@ class InferenceVisitor(ast.NodeVisitor):
         visitor = type(self)(self.func, scope)
         visitor.assignment_scope = self.assignment_scope
         visitor.written_names = self.written_names
+        visitor.forward_protocols = self.forward_protocols
         visitor.deferred = self.deferred
         visitor.loop_break_collectors = self.loop_break_collectors
         visitor.pending_finally_breaks = self.pending_finally_breaks
@@ -15338,6 +15343,7 @@ class InferenceVisitor(ast.NodeVisitor):
     def comprehension_visitor(self):
         visitor = type(self)(self.func, LocalScope(self.scope))
         visitor.deferred = self.deferred
+        visitor.forward_protocols = {} if self.forward_protocols is None else self.forward_protocols
         return visitor
 
     @staticmethod
@@ -15412,6 +15418,28 @@ class InferenceVisitor(ast.NodeVisitor):
             resolving.remove(index)
             return value, reader.require_iterable(expression, value)
 
+        def projected_protocol(index, reader):
+            # Repeated lookahead at a closed nested source can double the
+            # work at every level. Never share analyzed nodes or skip the
+            # ordinary walk, which binds captures and checks effects.
+            expression = node.generators[index].iter
+            protocols = visitor.forward_protocols
+            if expression in protocols:
+                return protocols[expression]
+            _, protocol = source(index, reader)
+            if not any(isinstance(part, COMPREHENSIONS) for part in ast.walk(expression)):
+                return protocol
+            names = set(expression_reads(expression))
+            if not names.issubset(BUILTINS.scope.names):
+                return protocol
+            scope = reader.scope
+            while scope is not None:
+                if not names.isdisjoint(scope.names):
+                    return protocol
+                scope = scope.parent
+            protocols[expression] = protocol
+            return protocol
+
         def bind(reader, index, protocol):
             self.bind_comprehension_target(reader, node.generators[index].target,
                                            protocol.item_type, protocol.item_representation)
@@ -15485,7 +15513,6 @@ class InferenceVisitor(ast.NodeVisitor):
             if not fields and not needed:
                 return reader
             guarded = False
-            nested = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
             for test in tests:
                 for part in ast.walk(test):
                     if isinstance(part, ast.NamedExpr) and part.target.id in needed:
@@ -15493,7 +15520,7 @@ class InferenceVisitor(ast.NodeVisitor):
                 for term, outcome in implied_conditions(test, True, unavailable=unavailable):
                     # Even narrowing an attribute can visit its receiver.
                     # A nested comprehension is already an unknown effect.
-                    if any(isinstance(part, nested) for part in ast.walk(term)):
+                    if any(isinstance(part, COMPREHENSIONS) for part in ast.walk(term)):
                         continue
                     if guarded:
                         try:
@@ -15523,7 +15550,7 @@ class InferenceVisitor(ast.NodeVisitor):
                     generator = node.generators[step]
                     if step > entered:
                         available = step in optional and unavailable.isdisjoint(expression_reads(generator.iter))
-                        intermediate = source(step, reader)[1] if step in required or available else None
+                        intermediate = projected_protocol(step, reader) if step in required or available else None
                         reader = enter(reader, step, intermediate)
                         if intermediate is None:
                             unavailable.update(writes[step])
@@ -15531,7 +15558,7 @@ class InferenceVisitor(ast.NodeVisitor):
                             unavailable.difference_update(writes[step])
                     if generator.ifs:
                         reader = project_filters(reader, generator.ifs, unavailable, *proofs[step])
-                _, protocol = source(later, reader)
+                protocol = projected_protocol(later, reader)
                 comprehension_scope.shared.add(name)
                 # Unpacking must not install siblings before the real write.
                 projection = visitor.child_visitor(LocalScope(comprehension_scope))

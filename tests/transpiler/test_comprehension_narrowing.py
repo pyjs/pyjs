@@ -22,9 +22,8 @@ def main() -> int:
     assert error.text[error.offset - 1:error.end_offset - 1] == "n := i"
 
 
-@pytest.mark.parametrize("source", ["[1]", "[i{depth}]", "[item{depth}]", "[row.name]"])
-@pytest.mark.parametrize("attribute", [False, True])
-def test_forward_lookup_does_not_replay_unrelated_nested_filters(monkeypatch, source, attribute):
+@pytest.fixture
+def comprehension_visits(monkeypatch):
     visits = 0
     original = InferenceVisitor.analyze_comprehension_generators
 
@@ -34,11 +33,36 @@ def test_forward_lookup_does_not_replay_unrelated_nested_filters(monkeypatch, so
         return original(visitor, node)
 
     monkeypatch.setattr(InferenceVisitor, "analyze_comprehension_generators", count)
+
+    def analyze(program):
+        nonlocal visits
+        visits = 0
+        with analyze_source(program, wrap=False, environment=JS_ENVIRONMENT):
+            return visits
+
+    return analyze
+
+
+@pytest.mark.parametrize("intermediate", [False, True])
+def test_forward_lookup_bounds_nested_source_visits(comprehension_visits, intermediate):
+    levels = 8
+    expression = "[1]"
+    for depth in range(levels):
+        source = f"[len({expression})]"
+        target = f"item{depth}" if intermediate else f"x{depth}"
+        extra = f" for x{depth} in [item{depth}]" if intermediate else ""
+        expression = (f"[x{depth} for i{depth} in [0] if i{depth} == 0 or x{depth} == 1 "
+                      f"for {target} in {source}{extra}]")
+    program = f"def main() -> int:\n    return len({expression})\n"
+    assert levels <= comprehension_visits(program) <= levels ** 2
+
+
+@pytest.mark.parametrize("source", ["[1]", "[i{depth}]", "[item{depth}]", "[row.name]"])
+@pytest.mark.parametrize("attribute", [False, True])
+def test_forward_lookup_does_not_replay_unrelated_nested_filters(comprehension_visits, source, attribute):
     levels = 6
 
     def measure(forward):
-        nonlocal visits
-        visits = 0
         expression = "[row]" if attribute else "True"
         for depth in range(levels):
             check = f"{expression}[0].name" if attribute else expression
@@ -56,8 +80,7 @@ def main() -> int:
     row = Row()
     return len({expression})
 '''
-        with analyze_source(program, wrap=False, environment=JS_ENVIRONMENT):
-            return visits
+        return comprehension_visits(program)
 
     control = measure(False)
     assert levels <= measure(True) <= control + levels
