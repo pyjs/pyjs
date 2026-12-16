@@ -344,6 +344,42 @@ NULLABLE_RECEIVER_CONTRACT = _contract(
 
         def clear(self) -> None:
             self.stored = None
+
+    @js
+    class Base:
+        def identity(self) -> "Base":
+            return self
+
+        def read(self) -> int:
+            return 8
+
+        def perform(self, user: User) -> None:
+            self.reset(user)
+
+        def reset(self, user: User) -> None:
+            pass
+
+    @js
+    class Child(Base):
+        def read(self) -> int:
+            return 17
+
+        def via_alias(self) -> int:
+            alias = super().identity()
+            return alias.read()
+
+        def reset(self, user: User) -> None:
+            user.stored = None
+
+        def check(self, user: User) -> int:
+            alias = user
+            if user.stored is not None:
+                super().perform(alias)
+                try:
+                    return user.stored.rank
+                except AttributeError:
+                    return 1
+            return 0
     ''',
     "nullable_receivers",
     '''
@@ -393,6 +429,8 @@ NULLABLE_RECEIVER_CONTRACT = _contract(
         rank += user.profile.rank
     except AttributeError:
         failed += 1
+    via_alias = Child().via_alias()
+    cleared = Child().check(User(Profile()))
     ''',
     [
         ("lookup before call arguments", "calls != 12 or missing_call != 1"),
@@ -402,6 +440,8 @@ NULLABLE_RECEIVER_CONTRACT = _contract(
         ("augmented store reads once before RHS", "augmented != 12 or missing_augmented != 1"),
         ("missing attributes are catchable", "failed != 5"),
         ("capture survives owner mutation", "captured.rank != 18 or rank != 18"),
+        ("returning self through super preserves the child", "via_alias != 17"),
+        ("parent call can mutate through a child override", "cleared != 1"),
     ],
 )
 

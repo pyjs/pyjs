@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from pyjs import python as python_builtins
 
-from .effects import EffectSummaries, UnknownEffect, bind, fresh_class
+from .effects import EffectSummaries, UnknownEffect, bind, fresh_class, static_declaration
 from .evaluation_order import (
     DICTIONARY_STACK_ITEMS,
     dictionary_literal_groups,
@@ -384,10 +384,7 @@ class FieldFlow(ast.NodeVisitor):
     def declaration(self, name):
         if name in self.writes:
             return None
-        try:
-            return self.func.scope.search(name)
-        except NameError:
-            return None
+        return static_declaration(self.func, name)
 
     def origin(self, value, depth=0):
         if depth >= 8:
@@ -515,7 +512,8 @@ class FieldFlow(ast.NodeVisitor):
                 self.effects[node] = ()
                 if node in self.truth_tests:
                     self.effects[self.truth_tests[node]] = ()
-            elif fresh_class(func) and func.py_cls.__init__ is object.__init__:
+            elif (isinstance(func, Class) and func.py_cls.__init__ is object.__init__
+                  and self.exact_class(node) is func):
                 self.effects[node] = ()
             elif is_builtin_class(func, "range") and all(map(scalar, result.args)):
                 self.effects[node] = ()

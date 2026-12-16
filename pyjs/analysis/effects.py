@@ -5,8 +5,22 @@ from dataclasses import dataclass
 
 from pyjs.decorators import is_declaration, is_native_for
 
-from .objects import Class, Function, Instance
+from .objects import Class, Function, Instance, ModuleScope
 from .type_relations import is_builtin_class
+
+
+def static_declaration(function, name):
+    # Local bindings can look like class declarations. In particular super()
+    # selects a parent on the existing receiver and cls() can build a subclass.
+    scope = function.scope
+    while not isinstance(scope, ModuleScope):
+        if name in scope.names:
+            return None
+        scope = scope.parent
+    try:
+        return scope.search(name)
+    except NameError:
+        return None
 
 
 def fresh_class(cls):
@@ -147,10 +161,7 @@ class EffectSummaries:
                     raise UnknownEffect
             elif isinstance(node.func, ast.Name) and node.func.id not in locals_:
                 receiver = None
-                try:
-                    target = function.scope.search(node.func.id)
-                except NameError:
-                    raise UnknownEffect from None
+                target = static_declaration(function, node.func.id)
                 if (not node.args and not node.keywords and fresh_class(target)
                         and target.py_cls.__init__ is object.__init__):
                     return None

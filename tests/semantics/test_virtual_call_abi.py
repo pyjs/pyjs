@@ -6,6 +6,49 @@ from pyjs.javascript.source import compile_source
 from .helpers import assert_semantics
 
 
+@pytest.mark.parametrize("expression", [
+    "instance.read()", "cls().read()", "cls.read_class()", "cls.number", "cls().default",
+])
+def test_inherited_class_method_preserves_the_requested_subclass(expression):
+    assert_semantics(f'''
+        from typing import ClassVar
+        from pyjs import js
+
+        @js
+        class Base:
+            number: ClassVar[int] = 8
+            default: int = 8
+
+            @classmethod
+            def check(cls) -> int:
+                instance = cls()
+                return {expression}
+
+            @classmethod
+            def read_class(cls) -> int:
+                return 8
+
+            def read(self) -> int:
+                return 8
+
+        @js
+        class Child(Base):
+            number: ClassVar[int] = 17
+            default: int = 17
+
+            @classmethod
+            def read_class(cls) -> int:
+                return 17
+
+            def read(self) -> int:
+                return 17
+
+        def main():
+            print(Base.check(), Child.check())
+        main()
+    ''')
+
+
 @pytest.mark.parametrize("argument", ["2", "other=2"])
 @pytest.mark.parametrize("default", ["", " = 5"])
 def test_virtual_override_optional_operand(argument, default):

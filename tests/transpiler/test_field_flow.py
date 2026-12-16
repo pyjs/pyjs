@@ -130,6 +130,36 @@ def test_uncertain_read_requires_common_member(environment, body):
 
 
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
+def test_super_lookup_does_not_make_the_receiver_an_exact_parent(environment):
+    source = SOURCE + '''
+@js
+class Base:
+    def perform(self, box: Box) -> None:
+        self.edit(box)
+
+    def edit(self, box: Box) -> None:
+        pass
+
+@js
+class Child(Base):
+    def edit(self, box: Box) -> None:
+        box.replace()
+
+    def check(self, box: Box) -> int:
+        if isinstance(box.item, Published):
+            super().perform(box)
+            return box.item.share()
+        return 0
+
+def main() -> int:
+    return Child().check(Box())
+'''
+    analyze_source(source.replace("super()", "Base()"), wrap=False, environment=environment)
+    with pytest.raises(CompilationError, match="share"):
+        analyze_source(source, wrap=False, environment=environment)
+
+
+@pytest.mark.parametrize("environment", ENVIRONMENTS)
 @pytest.mark.parametrize("body", [
     "other.replace()",
     "alias = other\nalias.replace()",

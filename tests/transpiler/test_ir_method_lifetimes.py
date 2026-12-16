@@ -57,6 +57,29 @@ def test_exact_receiver_excludes_unrelated_retention_at_a_second_call_site():
         assert analysis.entry_point.ir.lifetime.external_parameters == {"exposed"}
 
 
+def test_parent_returning_self_preserves_override_retention():
+    with analyze_ir('''
+        from pyjs.native import gc_pin
+        class Base:
+            def identity(self) -> "Base":
+                return self
+            def publish(self, value: str) -> None:
+                pass
+        class Child(Base):
+            def publish(self, value: str) -> None:
+                gc_pin(value)
+            def send(self, value: str) -> None:
+                alias = super().identity()
+                alias.publish(value)
+        def main(safe: str, exposed: str) -> None:
+            base = Base().identity()
+            base.publish(safe)
+            Child().send(exposed)
+    ''') as analysis:
+        validate_program_ir(build_program_ir(analysis.entry_point))
+        assert analysis.entry_point.ir.lifetime.external_parameters == {"exposed"}
+
+
 @pytest.mark.parametrize("receiver", ["holder", "cast(Holder, holder)"])
 def test_checked_receiver_preserves_native_lifetime_edges(receiver):
     with analyze_ir(f'''

@@ -6102,7 +6102,9 @@ class InferenceVisitor(ast.NodeVisitor):
                 owner = owner.container
             return name
         elif node.id == "cls" and self.func.cls == value:
-            return Name(value, id="this")
+            name = Name(value, id="this")
+            name.class_receiver = True
+            return name
         name = value.name
         if node.id != value.name and not getattr(value.py_obj, "__builtin__", False):
             module = (
@@ -16199,37 +16201,27 @@ class CallGraphVisitor(ast.NodeVisitor):
         return False
 
     @staticmethod
-    def is_virtual_method_reference(node):
-        if (not isinstance(node, ast.Attribute) or not node.obj.is_method
-                or getattr(node, "exact_receiver", False)):
-            return False
-        receiver = node.value
-        if isinstance(receiver, Name) and isinstance(receiver.obj, Class):
-            return False
+    def fixed_lookup(receiver):
+        # Base and Base() select a fixed class, as does a lexical super
+        # lookup. Neither cls nor cls() is fixed in an inherited method.
         if isinstance(receiver, Call):
-            if is_lexical_super_call(receiver):
+            target = receiver.func
+            if isinstance(target.obj, CallableClass):
                 return False
-            if isinstance(receiver.func.obj, Class) and not isinstance(receiver.func.obj, CallableClass):
-                # A callable result is represented by CallableClass too, but
-                # invoking it does not construct an exact instance of its
-                # declared return type. Preserve virtual dispatch on the result.
-                return False
-        return True
+        elif isinstance(receiver, Name):
+            target = receiver
+        else:
+            return False
+        return isinstance(target.obj, Class) and not (isinstance(target, Name) and target.class_receiver)
 
-    @staticmethod
-    def is_virtual_field_reference(node):
-        if not (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.obj, Instance)
-            and field_owner(node.obj) is not None
-        ):
-            return False
-        receiver = node.value
-        if isinstance(receiver, Name) and isinstance(receiver.obj, Class):
-            return False
-        if isinstance(receiver, Call) and isinstance(receiver.func.obj, Class):
-            return False
-        return True
+    def is_virtual_method_reference(self, node):
+        return (isinstance(node, ast.Attribute) and node.obj.is_method
+                and not getattr(node, "exact_receiver", False)
+                and not self.fixed_lookup(node.value))
+
+    def is_virtual_field_reference(self, node):
+        return (isinstance(node, ast.Attribute) and isinstance(node.obj, Instance)
+                and field_owner(node.obj) is not None and not self.fixed_lookup(node.value))
 
     def isolated_visit(self, func: Function):
         assert isinstance(func, Function)

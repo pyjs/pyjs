@@ -3678,6 +3678,7 @@ class UnpackAssignment(ast.stmt):
 
 class Name(ast.Name):
     lexical_super = False
+    class_receiver = False
 
     def __init__(
         self,
