@@ -2164,6 +2164,46 @@ def test_instance_attribute_on_function_call_result():
     )
 
 
+def test_custom_element_initializer_early_returns_keep_the_factory_result():
+    assert_transpile(
+        """
+        from pyjs.web.domx import CustomElement
+        class Panel(CustomElement):
+            def __init__(self, flag: bool):
+                super().__init__()
+                if flag:
+                    return
+                return print("ready")
+        def main():
+            Panel(False)
+        """,
+        """
+        import { CustomElement } from './pyjs.web.domx.js';
+
+        export class Panel extends CustomElement {
+
+            _create(flag) {
+                super._create();
+                if (flag) {
+                    return this;
+                }
+                console.log('ready');
+                return this;
+            }
+
+            _hydrate() {
+                super._hydrate();
+            }
+        }
+        customElements.define('pyjs-panel', Panel)
+
+        export function main() {
+            new Panel()._create(false);
+        }
+        """,
+    )
+
+
 def test_super_init_transpiles_after_transient_call_fix():
     at(
         """

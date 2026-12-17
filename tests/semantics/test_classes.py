@@ -20,6 +20,83 @@ def test_inherited_factory_field_contract():
     assert_semantics(INHERITED_FACTORY_FIELD_CONTRACT.print_source + "\nmain()\n")
 
 
+def test_initializer_rejects_a_non_none_result_after_cleanup():
+    assert_semantics('''
+        from pyjs import js
+
+        @js
+        def result(fail: bool) -> str | None:
+            print("result")
+            if fail:
+                return "invalid"
+
+        @js
+        class Parent:
+            def __init__(self):
+                print("base")
+
+        @js
+        class Example(Parent):
+            def __init__(self, fail: bool):
+                super().__init__()
+                try:
+                    return result(fail)
+                except TypeError:
+                    print("caught too soon")
+                finally:
+                    print("cleanup")
+
+        for fail in [False, True]:
+            try:
+                Example(fail)
+                print("ok")
+            except TypeError:
+                print("caught")
+    ''')
+
+
+def test_derived_initializer_evaluates_none_return_once_and_keeps_the_instance():
+    assert_semantics('''
+        from pyjs import js
+
+        @js
+        def finish(fail: bool) -> None:
+            print("finish")
+            if fail:
+                raise ValueError("failed")
+
+        @js
+        class Parent:
+            def __init__(self):
+                print("base")
+                self.name = "ok"
+
+        @js
+        class Child(Parent):
+            def __init__(self, mode: str) -> None:
+                if mode == "parent":
+                    return super().__init__()
+                super().__init__()
+                try:
+                    if mode == "saved":
+                        value = finish(False)
+                        return value
+                    if mode == "literal":
+                        return None
+                    if mode == "bare":
+                        return
+                    return finish(mode == "fail")
+                finally:
+                    print("cleanup")
+
+        for mode in ["parent", "saved", "literal", "bare", "direct", "fail"]:
+            try:
+                print(Child(mode).name)
+            except ValueError:
+                print("caught")
+    ''')
+
+
 @pytest.mark.parametrize("parameter", ["T", "T: Base"])
 @pytest.mark.parametrize("expression", ["repr(value)", "value.__repr__()", "f'{value!r}'"])
 @pytest.mark.parametrize("method", [False, True], ids=["function", "method"])

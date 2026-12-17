@@ -1402,6 +1402,15 @@ class Transpiler(_Unparser):
         self.traverse(node.value)
         self.write(")")
 
+    @staticmethod
+    def is_custom_element_init(func):
+        return (
+            func.name == "__init__"
+            and func.is_method
+            and issubclass(func.cls.py_obj, (CustomElement, ProxyElement))
+            and func.cls.py_obj != CustomElement
+        )
+
     def _function_helper(self, node, is_async):
         self.maybe_newline()
         func = node.obj
@@ -1410,12 +1419,7 @@ class Transpiler(_Unparser):
                       and func.cls is not None and func.cls.is_dataclass)
         if guard_repr:
             self.fill("static #reprActive = new globalThis.WeakSet();")
-        is_custom_element_init = (
-            func.name == "__init__"
-            and func.is_method
-            and issubclass(func.cls.py_obj, (CustomElement, ProxyElement))
-            and func.cls.py_obj != CustomElement
-        )
+        is_custom_element_init = self.is_custom_element_init(func)
         if is_custom_element_init:
             if is_async:
                 raise NotImplementedError("custom element initialization cannot be async")
@@ -1483,12 +1487,21 @@ class Transpiler(_Unparser):
                     name = javascript_identifier(node.args.kwarg.arg)
                     rest_name = f"${name}"
                     self.fill(f"var {name} = new Map(Object.entries({rest_name}));")
-                self.traverse(node.body)
-                if is_custom_element_init:
-                    self.fill("return this;")
-                elif (self.needs_implicit_none(func)
-                      and body_can_fall_through(node.body, exception_sensitive=False)):
-                    self.fill("return null;")
+                if self.needs_init_result_check(func):
+                    # Python checks the result outside __init__'s handlers,
+                    # after any finally or context manager has finished.
+                    self.fill("if ((() =>")
+                    with self.block():
+                        self.traverse(node.body)
+                    self.write(")() != null)")
+                    with self.block():
+                        self.fill("throw new globalThis.TypeError('__init__() should return None');")
+                    if is_custom_element_init:
+                        self.fill("return this;")
+                else:
+                    self.traverse(node.body)
+                    if (is_custom_element_init or self.needs_implicit_none(func)) and body_can_fall_through(node.body):
+                        self.fill("return this;" if is_custom_element_init else "return null;")
         self.record_function_scope(func, node, generated_start)
         if is_custom_element_init and issubclass(func.cls.py_obj, CustomElement):
             self.generate_bind_method(func)
@@ -1723,11 +1736,16 @@ class Transpiler(_Unparser):
         return self.delimit_if("(", ", null)", needs_none)
 
     @staticmethod
+    def needs_init_result_check(func):
+        return func.is_method and func.name == "__init__" and not is_builtin_class(func.return_type, "NoneType")
+
+    @staticmethod
     def needs_implicit_none(func):
         if func.name == "__init__" or func.is_generator or func.is_property_setter:
             return False
         if is_builtin_class(func.return_type, "NoneType"):
-            if func.is_property or func.javascript_value_reference:
+            # Protocol entry and property reads bypass explicit call emission.
+            if func.is_property or func.name == "__enter__" or func.javascript_value_reference:
                 return True
             # A bound callback can dispatch through an inherited declaration.
             parent = func.cls.super if func.cls is not None else None
@@ -3632,11 +3650,19 @@ class Transpiler(_Unparser):
         super().visit_Break(node)
 
     def visit_Return(self, node: ast.Return):
+        func = self.current_function
+        if func.is_method and func.name == "__init__" and is_builtin_class(func.return_type, "NoneType"):
+            # A derived JS constructor cannot return null. _create is a
+            # factory, so even an early exit must return the element.
+            if node.value is not None:
+                self.visit_Expr(ast.Expr(value=node.value))
+            self.fill("return this;" if self.is_custom_element_init(func) else "return;")
+            return
         self.fill("return")
         if node.value:
             self.write(" ")
             self.traverse(node.value)
-        elif self.needs_implicit_none(self.current_function):
+        elif self.needs_implicit_none(func):
             self.write(" null")
         self.write(";")
 
