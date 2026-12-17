@@ -1510,7 +1510,10 @@ class Transpiler(_Unparser):
                     and self.capture_inline_operands(node))
 
         def walk(node, bindings):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            if isinstance(node, ast.Lambda):
+                walk(node.args, bindings)
+                return
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 return
             if suspends and isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
                 # Only the outer iterable runs in this activation. The map,
@@ -1622,19 +1625,24 @@ class Transpiler(_Unparser):
             for line in func.body:
                 generator.visit(line)
 
-    def visit_arguments(self, node):
+    def visit_arguments(self, node, *, captures=None):
         first = True
         positional = [*node.posonlyargs, *node.args]
         required_count = len(positional) - len(node.defaults)
-        for arg in positional[:required_count]:
+        # Lambda calls use the positional Callable convention. Named
+        # functions instead receive optional parameters in an options object.
+        positional_count = len(positional) if captures is not None else required_count
+        for index, arg in enumerate(positional[:positional_count]):
             if first:
                 first = False
             else:
                 self.write(", ")
             self.traverse(arg)
+            if index >= required_count:
+                self.write("=", next(captures))
 
-        option_args = positional[required_count:] + node.kwonlyargs
-        option_defaults = node.defaults + node.kw_defaults
+        option_args = positional[positional_count:] + node.kwonlyargs
+        option_defaults = node.kw_defaults if captures is not None else node.defaults + node.kw_defaults
         if option_args or node.kwarg is not None:
             if not first:
                 self.write(", ")
@@ -1645,7 +1653,7 @@ class Transpiler(_Unparser):
                 if index:
                     self.write(", ")
                 emitted_name = javascript_identifier(arg.arg)
-                parameter_index = required_count + index
+                parameter_index = positional_count + index
                 property_name = (
                     f"${parameter_index}"
                     if parameter_index < len(node.posonlyargs)
@@ -1656,7 +1664,10 @@ class Transpiler(_Unparser):
                 self.write(emitted_name)
                 if default is not None:
                     self.write("=")
-                    self.traverse(default)
+                    if captures is not None:
+                        self.write(next(captures))
+                    else:
+                        self.traverse(default)
             if node.kwarg is not None:
                 if option_args:
                     self.write(", ")
@@ -2776,12 +2787,23 @@ class Transpiler(_Unparser):
         self.visit_call_arg(node.value)
 
     def visit_Lambda(self, node):
+        args = node.args
+        defaults = [*args.defaults, *(value for value in args.kw_defaults if value is not None)]
+        # The outer arrow captures each default once, including mutable
+        # objects. Keep their evaluation (and any await) in the caller.
+        names = [self.temporary_name("default") for _ in defaults]
         with self.require_parens(_Precedence.TEST, node):
+            if names:
+                self.write("((", ", ".join(names), ") => ")
             with self.delimit("(", ")"):
-                self.traverse(node.args)
+                self.visit_arguments(args, captures=iter(names))
             self.write(" => ")
             self.set_precedence(_Precedence.TEST, node.body)
             self.traverse(node.body)
+            if names:
+                self.write(")(")
+                self.interleave(lambda: self.write(", "), self.visit_call_arg, defaults)
+                self.write(")")
 
     def visit_Expr(self, node: ast.Expr):
         self.fill()

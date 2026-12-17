@@ -675,6 +675,32 @@ def test_immediately_invoked_lambdas_remain_callable_values():
     )
 
 
+def test_lambda_default_captures_the_previous_binding_and_accepts_an_override():
+    at("""
+        def main():
+            earlier = 42
+            read = lambda value=earlier: value
+            earlier = 0
+            first = read()
+            second = read(1)
+    """, """
+        def main() -> None:
+            earlier: int = 42
+            read: Callable[[object], object] = lambda value=earlier: value
+            earlier = 0
+            first: object = read()
+            second: object = read(1)
+    """, """
+        export function main() {
+            var earlier = 42;
+            var read = (($default0) => (value=$default0) => value)(earlier);
+            earlier = 0;
+            var first = read();
+            var second = read(1);
+        }
+    """)
+
+
 def test_instances_dispatch_calls_through_their_call_method():
     assert_transpile(
         """

@@ -797,6 +797,10 @@ that local instead. For example, after `isinstance(row.item, Text)`,
 `item = row.item` followed by `read = lambda: item` lets PyJS omit the
 other renderers, provided you don't reassign `item`.
 
+In JavaScript builds, `lambda item=row.item: item` evaluates the default
+when you create the callback. A later assignment to `row.item` won't change
+that default. If the value is mutable, the callback keeps a reference to it.
+
 If the local can be reassigned, a lambda or generator can see the new
 value. JavaScript compilation uses the local's declared type in that case.
 Native LLVM code can raise `TypeError` if a captured union value no longer

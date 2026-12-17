@@ -1219,6 +1219,54 @@ def test_forward_comprehension_checks_the_read_before_consuming_input(tmp_path, 
         assert (result.returncode, result.stdout.replace(b"\r\n", b"\n"), result.stderr) == (0, output, b"")
 
 
+def test_lambda_default_requires_terminal_even_if_never_invoked(tmp_path):
+    script = tmp_path / "default_input.py"
+    script.write_text(dedent("""\
+        def main() -> None:
+            read = lambda value=input("first>"): value
+            print("created")
+
+        if __name__ == "__main__":
+            main()
+    """))
+    for argv in ([sys.executable, str(script)], command("js", str(script))):
+        result = run(argv, b"a\nb\n")
+        assert (result.returncode, result.stdout.splitlines(), result.stderr) == (0, [b"first>created"], b"")
+    with pytest.raises(CompilationError, match="input.*terminal"):
+        compile_source(script.read_text())
+
+
+def test_forward_comprehension_default_fails_before_saving_or_consuming_input(tmp_path):
+    script = tmp_path / "defaults.py"
+    script.write_text(dedent("""\
+        from typing import Callable
+        from pyjs import js
+
+        @js
+        def save(reads: list[Callable[..., object]], read: Callable[..., object]) -> bool:
+            reads.append(read)
+            return True
+
+        def main() -> None:
+            rows: list[list[str]] = [[]]
+            reads: list[Callable[..., object]] = []
+            try:
+                items = [later for i, row in enumerate(rows) if i == 0 or later != "stop"
+                         if save(reads, lambda value=later: value) for later in row]
+                if reads[0]() is not None:
+                    print(input("extra>"))
+            except UnboundLocalError:
+                print(len(reads))
+            print(input("next>"))
+
+        if __name__ == "__main__":
+            main()
+    """))
+    for argv in ([sys.executable, str(script)], command("js", str(script))):
+        result = run(argv, b"a\nb\n")
+        assert (result.returncode, result.stdout.splitlines(), result.stderr) == (0, [b"0", b"next>a"], b"")
+
+
 @pytest.mark.parametrize("guard", [
     "if isinstance(item, First)",
     "for skip in [False] if not (skip or isinstance(item, Second))",

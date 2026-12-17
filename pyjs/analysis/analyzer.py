@@ -17700,6 +17700,28 @@ class JavaScriptInferenceVisitor(InferenceVisitor):
 
     numeric_domains = frozenset({"portable", "wgsl", "javascript"})
 
+    def visit_contextual_lambda(self, node, parameter_types, parameter_representations=None):
+        if not node.args.defaults and not node.args.kwonlyargs:
+            return super().visit_contextual_lambda(node, parameter_types, parameter_representations)
+        # Defaults execute in the creating scope. Keep the source lambda
+        # intact: deferred-binding analysis identifies it by node identity.
+        args = copy(node.args)
+        args.defaults = [self.visit(default) for default in node.args.defaults]
+        args.kw_defaults = [self.visit(default) if default is not None else None
+                            for default in node.args.kw_defaults]
+        value = super().visit_contextual_lambda(node, parameter_types, parameter_representations)
+        value.args = args
+        value.obj.minimum_arguments = len(parameter_types) - len(args.defaults)
+        value.obj.required_keywords = tuple(
+            arg.arg for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True) if default is None
+        )
+        return value
+
+    def analyze_lambda_body(self, node):
+        for arg in node.args.kwonlyargs:
+            self.scope.add(BUILTINS.search("object")(arg.arg, self.scope, self.func))
+        return super().analyze_lambda_body(node)
+
     def visit_Name(self, node):
         value = super().visit_Name(node)
         if not isinstance(value.obj, Instance):

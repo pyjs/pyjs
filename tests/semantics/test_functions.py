@@ -983,6 +983,63 @@ def test_immediately_invoked_lambdas_match_python():
     )
 
 
+def test_lambda_defaults_capture_once_in_argument_order_in_the_enclosing_scope():
+    assert_semantics('''
+        from pyjs import js
+        @js
+        def mark(events: list[int], value: int) -> int:
+            events.append(value)
+            return value
+        events: list[int] = []
+        x = 1
+        read = lambda x=mark(events, x), y=mark(events, 2): [x, y]
+        x = 3
+        print(events)
+        print(read(), read(4), read(5, 6), read(), events)
+        saved = lambda items=[x]: items
+        print(saved() is saved())
+    ''')
+
+
+def test_lambda_default_failure_skips_later_defaults_and_callback_creation():
+    assert_semantics('''
+        from pyjs import js
+        @js
+        def mark(n: int) -> int:
+            print(n)
+            if n == 2:
+                raise ValueError("stop")
+            return n
+        try:
+            read = lambda a=mark(1), b=mark(2), *, c=mark(3): c
+            print("created")
+        except ValueError:
+            print("failed")
+    ''')
+
+
+def test_lambda_defaults_run_in_the_async_caller():
+    assert_semantics('''
+        import asyncio
+        from pyjs import js
+
+        @js
+        async def get(n: int) -> int:
+            print(n)
+            return n
+
+        @js
+        async def main():
+            value = "outer"
+            read = lambda value=(0 < await get(1) < 2), *, other=value: [value, other]
+            value = "new"
+            print("created")
+            print(read(), read(False))
+
+        asyncio.run(main())
+    ''')
+
+
 def test_string_title_matches_python_word_boundaries():
     assert_semantics(
         """\

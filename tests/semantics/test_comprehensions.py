@@ -85,6 +85,29 @@ def test_forward_lookup_keeps_separate_cells_across_scopes_and_unpacking():
     ''')
 
 
+def test_forward_lookup_lambda_defaults_run_before_saving_the_callback():
+    assert_semantics('''
+        from typing import Callable
+        from pyjs import js
+
+        @js
+        def save(reads: list[Callable[..., object]], read: Callable[..., object]) -> bool:
+            reads.append(read)
+            return True
+
+        reads: list[Callable[..., object]] = []
+        rows: list[list[str]] = [[]]
+        try:
+            print([later for row in rows if save(reads, lambda v=[later]: v) for later in row])
+        except UnboundLocalError:
+            print("missing", len(reads))
+        print([later for i, row in enumerate([["first"], ["last"]])
+               if i == 0 or (save(reads, lambda later=later: later) and save(reads, lambda: later))
+               for later in row])
+        print(reads[0](), reads[1]())
+    ''')
+
+
 def test_forward_lookup_keeps_nested_sources_in_their_own_scope():
     assert_semantics('''
         from pyjs import js
