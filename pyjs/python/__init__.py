@@ -1604,11 +1604,15 @@ class _Iterator[V](_Iterable[V]): ...
 class _Awaitable[T](_object): ...
 
 
+def none_text(self, **kwargs):
+    return "'None'" if self == "null" else f"({self}, 'None')"
+
+
 class _NoneType(_object):
-    @js.inline("'None'")
+    @js.inline(none_text)
     def __str__(self) -> str: ...
 
-    @js.inline("'None'")
+    @js.inline(none_text)
     def __repr__(self) -> str: ...
 
 
@@ -4536,7 +4540,7 @@ def _print(call):
 
 def print_scalar(obj, arg_type, arg_format):
     if arg_type.name == "NoneType":
-        return "'None'" if obj == "null" else f"({obj}, 'None')"
+        return none_text(obj)
     if any(member.name == "NoneType" for member in getattr(arg_type, "types", ())):
         return f"((value)=>value===null?'None':value)({obj})"
     if arg_type.name == "bool":

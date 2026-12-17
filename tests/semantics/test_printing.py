@@ -1781,6 +1781,26 @@ def test_print_evaluates_expressions_that_return_none():
     )
 
 
+def test_none_text_conversion_evaluates_the_operand_once():
+    assert_semantics('''
+        from pyjs import js
+
+        @js
+        def record(label: str) -> None:
+            print(label)
+            if label == "fail":
+                raise ValueError(label)
+
+        print(str(record("str")), repr(record("repr")))
+        print(f"{record('text')}/{record('converted')!r}")
+        print(str(None), repr(None), f"{None}")
+        try:
+            print(f"before {record('fail')} after")
+        except ValueError:
+            print("caught")
+    ''')
+
+
 def test_print_has_concise_javascript_for_default_and_custom_separators():
     at(
         """\
