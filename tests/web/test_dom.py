@@ -355,6 +355,7 @@ def test_resize_observer_accepts_bound_callback_and_element():
 
             resized(entries, observer) {
                 observer.disconnect();
+                return null;
             }
         }
 
