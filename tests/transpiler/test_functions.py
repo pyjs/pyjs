@@ -693,7 +693,11 @@ def test_lambda_default_captures_the_previous_binding_and_accepts_an_override():
     """, """
         export function main() {
             var earlier = 42;
-            var read = (($default0) => (value=$default0) => value)(earlier);
+            var read = (($default0) => (...$args) => {
+                if ($args.length > 1) throw new TypeError('Invalid positional count');
+                let value = ($args.length > 0 ? $args[0] : $default0) ?? null;
+                return value;
+            })(earlier);
             earlier = 0;
             var first = read();
             var second = read(1);

@@ -1625,24 +1625,19 @@ class Transpiler(_Unparser):
             for line in func.body:
                 generator.visit(line)
 
-    def visit_arguments(self, node, *, captures=None):
+    def visit_arguments(self, node):
         first = True
         positional = [*node.posonlyargs, *node.args]
         required_count = len(positional) - len(node.defaults)
-        # Lambda calls use the positional Callable convention. Named
-        # functions instead receive optional parameters in an options object.
-        positional_count = len(positional) if captures is not None else required_count
-        for index, arg in enumerate(positional[:positional_count]):
+        for arg in positional[:required_count]:
             if first:
                 first = False
             else:
                 self.write(", ")
             self.traverse(arg)
-            if index >= required_count:
-                self.write("=", next(captures))
 
-        option_args = positional[positional_count:] + node.kwonlyargs
-        option_defaults = node.kw_defaults if captures is not None else node.defaults + node.kw_defaults
+        option_args = positional[required_count:] + node.kwonlyargs
+        option_defaults = node.defaults + node.kw_defaults
         if option_args or node.kwarg is not None:
             if not first:
                 self.write(", ")
@@ -1653,7 +1648,7 @@ class Transpiler(_Unparser):
                 if index:
                     self.write(", ")
                 emitted_name = javascript_identifier(arg.arg)
-                parameter_index = positional_count + index
+                parameter_index = required_count + index
                 property_name = (
                     f"${parameter_index}"
                     if parameter_index < len(node.posonlyargs)
@@ -1664,10 +1659,7 @@ class Transpiler(_Unparser):
                 self.write(emitted_name)
                 if default is not None:
                     self.write("=")
-                    if captures is not None:
-                        self.write(next(captures))
-                    else:
-                        self.traverse(default)
+                    self.traverse(default)
             if node.kwarg is not None:
                 if option_args:
                     self.write(", ")
@@ -2788,6 +2780,15 @@ class Transpiler(_Unparser):
 
     def visit_Lambda(self, node):
         args = node.args
+        if not args.defaults and not args.kwonlyargs:
+            with self.require_parens(_Precedence.TEST, node):
+                with self.delimit("(", ")"):
+                    self.traverse(args)
+                self.write(" => ")
+                self.set_precedence(_Precedence.TEST, node.body)
+                self.traverse(node.body)
+            return
+
         defaults = [*args.defaults, *(value for value in args.kw_defaults if value is not None)]
         # The outer arrow captures each default once, including mutable
         # objects. Keep their evaluation (and any await) in the caller.
@@ -2795,15 +2796,41 @@ class Transpiler(_Unparser):
         with self.require_parens(_Precedence.TEST, node):
             if names:
                 self.write("((", ", ".join(names), ") => ")
-            with self.delimit("(", ")"):
-                self.visit_arguments(args, captures=iter(names))
-            self.write(" => ")
-            self.set_precedence(_Precedence.TEST, node.body)
-            self.traverse(node.body)
+            self.write("(...$args) =>")
+            with self.block():
+                if node.obj.required_keywords:
+                    # Callable[..., T] can erase the static arity check.
+                    self.fill("throw new TypeError('Missing required keyword-only argument');")
+                else:
+                    self.bind_lambda_arguments(args, names)
+                    self.fill("return ")
+                    self.set_precedence(_Precedence.TEST, node.body)
+                    self.traverse(node.body)
+                    self.write(";")
             if names:
                 self.write(")(")
                 self.interleave(lambda: self.write(", "), self.visit_call_arg, defaults)
                 self.write(")")
+
+    def bind_lambda_arguments(self, args, names):
+        # A Python None may arrive as JS undefined. Only the count after
+        # expanding starred arguments can establish omission.
+        positional = [*args.posonlyargs, *args.args]
+        required = len(positional) - len(args.defaults)
+        invalid = []
+        if required:
+            invalid.append(f"$args.length < {required}")
+        if not args.vararg:
+            invalid.append(f"$args.length > {len(positional)}")
+        if invalid:
+            self.fill(f"if ({' || '.join(invalid)}) throw new TypeError('Invalid positional count');")
+        for index, arg in enumerate(positional):
+            value = f"$args[{index}]"
+            if index >= required:
+                value = f"($args.length > {index} ? {value} : {names[index - required]})"
+            self.fill(f"let {javascript_identifier(arg.arg)} = {value} ?? null;")
+        for arg, name in zip(args.kwonlyargs, names[len(args.defaults):], strict=True):
+            self.fill(f"let {javascript_identifier(arg.arg)} = {name} ?? null;")
 
     def visit_Expr(self, node: ast.Expr):
         self.fill()
@@ -3160,7 +3187,8 @@ class Transpiler(_Unparser):
         value = getattr(node, "obj", None)
         if node.id in self.comparison_bindings:
             self.write(self.comparison_bindings[node.id])
-        elif node.id == "self" and isinstance(value, Instance):
+        elif (node.id == "self" and isinstance(value, Instance)
+              and not isinstance(value.storage_declaration.scope, LambdaScope)):
             self.write("this")
         elif getattr(node, "runtime_dependency", None) is not None:
             self.write(getattr(node, "runtime_alias", node.id))

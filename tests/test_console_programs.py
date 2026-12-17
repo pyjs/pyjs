@@ -1236,6 +1236,30 @@ def test_lambda_default_requires_terminal_even_if_never_invoked(tmp_path):
         compile_source(script.read_text())
 
 
+def test_lambda_supplied_none_does_not_consume_an_extra_line(tmp_path):
+    script = tmp_path / "supplied.py"
+    script.write_text(dedent("""\
+        from pyjs import js
+
+        @js
+        def nothing() -> None:
+            print("ran")
+
+        def main() -> None:
+            read = lambda value="default": value
+            print(read())
+            if read(nothing()) is not None:
+                print(input("extra>"))
+            print(input("next>"))
+
+        if __name__ == "__main__":
+            main()
+    """))
+    for argv in ([sys.executable, str(script)], command("js", str(script))):
+        result = run(argv, b"a\nb\n")
+        assert (result.returncode, result.stdout.splitlines(), result.stderr) == (0, [b"default", b"ran", b"next>a"], b"")
+
+
 def test_forward_comprehension_default_fails_before_saving_or_consuming_input(tmp_path):
     script = tmp_path / "defaults.py"
     script.write_text(dedent("""\

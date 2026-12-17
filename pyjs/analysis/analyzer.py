@@ -3563,6 +3563,7 @@ class InferenceVisitor(ast.NodeVisitor):
             is_async = False
             accepts_expected_count = expected.parameter_types is None or (
                 expected.minimum_arguments == len(parameter_types) == len(expected.parameter_types)
+                and value.obj.accepts_arity(expected.minimum_arguments)
             )
         elif callable_function is not None:
             if (

@@ -23,6 +23,36 @@ from pyjs.webassembly.analysis import WEBASSEMBLY_ENVIRONMENT
 from tests.semantics.helpers import assert_semantics, run_javascript
 
 
+@pytest.mark.parametrize("callee", ["use", "indirect"])
+@pytest.mark.parametrize("callback", ["lambda *, x: x", "lambda *, x: 1", "lambda *, y=1, x: x"])
+def test_positional_callback_cannot_supply_required_lambda_keywords(callee, callback):
+    with pytest.raises(CompilationError, match="expects a callable that accepts 0 positional arguments") as caught:
+        analyze_module_source(f'''\
+from collections.abc import Callable
+from pyjs import js
+@js
+def use(cb: Callable[[], object]) -> object:
+    return cb()
+def main() -> object:
+    indirect: Callable[[Callable[[], object]], object] = use
+    return {callee}({callback})
+''')
+    assert caught.value.diagnostic.code == DiagnosticCode.INCOMPATIBLE_ARGUMENT
+    assert caught.value.lineno == 8
+
+
+def test_positional_callback_accepts_optional_lambda_keywords():
+    assert_semantics('''
+        from collections.abc import Callable
+        from pyjs import js
+        @js
+        def use(cb: Callable[[], object]) -> object:
+            return cb()
+        indirect: Callable[[Callable[[], object]], object] = use
+        print(use(lambda *, x=42: x), indirect(lambda *, x=43: x))
+    ''')
+
+
 def test_supplied_callable_defaults_fail_early_on_javascript():
     from tests.backend_semantics import SUPPLIED_CALLABLE_DEFAULT_CONTRACT
     namespace = {}

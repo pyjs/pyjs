@@ -1001,6 +1001,74 @@ def test_lambda_defaults_capture_once_in_argument_order_in_the_enclosing_scope()
     ''')
 
 
+def test_lambda_defaults_distinguish_omission_from_supplied_none():
+    assert_semantics('''
+        from collections.abc import Callable
+        from pyjs import js
+
+        @js
+        def nothing() -> None:
+            print("ran")
+
+        @js
+        def bare() -> None:
+            return
+
+        @js
+        def use(read: Callable[[object], object]) -> object:
+            return read(nothing())
+
+        read = lambda value="default": value
+        print(read(), read(print("ran")), read(None), read(bare()))
+        print(use(lambda value="default": value))
+        pair = lambda first, /, second=2, third=3, *, last=4: [first, second, third, last]
+        value = nothing()
+        print(read(value) is None, read(value) == None, read(value) is value)
+        print(pair(1), pair(1, value), pair(1, *[value, None]))
+    ''')
+
+
+def test_lambda_defaults_check_dynamic_argument_counts_before_the_body():
+    assert_semantics('''
+        from collections.abc import Callable
+        from pyjs import js
+
+        @js
+        def invoke(cb: Callable[..., object]) -> object:
+            return cb()
+
+        try:
+            invoke(lambda a, b=2: print("missing positional"))
+        except TypeError:
+            print("too few")
+        try:
+            invoke(lambda *, x=print("created"), y: print("missing keyword"))
+        except TypeError:
+            print("required")
+        read = lambda a=1, *, b=2: [a, b]
+        try:
+            print(read(*[1, 2]))
+        except TypeError:
+            print("too many")
+        print(read(*[]), read(*[3]))
+    ''')
+
+
+def test_lambda_default_can_capture_and_shadow_the_method_receiver():
+    assert_semantics('''
+        from pyjs import js
+        @js
+        class Item:
+            def __init__(self, value: int):
+                self.value = value
+            def run(self) -> None:
+                read = lambda self=self.value: lambda: self
+                self.value = 2
+                print(read()(), read(3)(), self.value)
+        Item(1).run()
+    ''')
+
+
 def test_lambda_default_failure_skips_later_defaults_and_callback_creation():
     assert_semantics('''
         from pyjs import js
