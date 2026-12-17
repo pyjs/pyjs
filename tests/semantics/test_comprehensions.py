@@ -3,6 +3,303 @@ from pyjs.testing.helpers import ad, at
 from .helpers import assert_semantics
 
 
+def test_comprehension_callbacks_see_the_last_target_of_their_own_evaluation():
+    assert_semantics('''
+        from typing import Callable
+        from pyjs import js
+        @js
+        def callbacks(start: int) -> list[Callable[[], int]]:
+            return [lambda: value for value in [start, start + 1]]
+        first = callbacks(3)
+        second = callbacks(8)
+        print(first[0](), first[1](), second[0]())
+        table = {key: lambda: value for key, value in [(1, 2), (3, 4)]}
+        print(table[1](), table[3]())
+        readers = (lambda: value for value in [5, 6])
+        read = next(readers)
+        print(read())
+        other = next(readers)
+        print(read(), other())
+    ''')
+
+
+def test_forward_lookup_keeps_the_previous_item_and_evaluates_the_source_once():
+    assert_semantics('''
+        from pyjs import js
+        @js
+        def source(events: list[int], index: int) -> list[int]:
+            events.append(index)
+            return [index + 1]
+        events: list[int] = []
+        later = 100
+        result = [later for i in [0, 1, 2] if i == 0 or later == i for later in source(events, i)]
+        print(result, events, later)
+    ''')
+
+
+def test_forward_lookup_distinguishes_missing_targets_from_assigned_none():
+    assert_semantics('''
+        later = 42
+        try:
+            print([later for i in [0, 1] if i == 0 or later != 42
+                   if i > 0 for later in [42]])
+        except UnboundLocalError as error:
+            print(str(error))
+        print(later)
+        values: list[str | None] = [None]
+        print([later for i in [0, 1] if i == 0 or later is None for later in values])
+        try:
+            print(list(later for i in [0, 1] if i == 0 or later is None
+                       for later in (values if i else [])))
+        except NameError as error:
+            print(str(error))
+    ''')
+
+
+def test_forward_lookup_checks_captures_when_invoked():
+    assert_semantics('''
+        try:
+            print([key for i in [0, 1] if i == 0 or (lambda: later)() != 42
+                   if i > 0 for key, later in [(1, 42)]])
+        except UnboundLocalError:
+            print("local")
+        except NameError as error:
+            print(str(error))
+    ''')
+
+
+def test_forward_lookup_keeps_separate_cells_across_scopes_and_unpacking():
+    assert_semantics('''
+        print([i for i in [0, 1] if i == 0 or later == 2
+               if [later for j in [0, 1] if j == 0 or later == 3 for later in [3]]
+               for later in [2]])
+        try:
+            print([i for i in [0, 1] if i == 0 or (key == 3 and later == 2)
+                   for key in [3] if i > 0 for later in [2]])
+        except UnboundLocalError as error:
+            print(str(error))
+        try:
+            print({i: later for i in [1] if later for _, (later, _) in [(0, (2, 3))]})
+        except UnboundLocalError as error:
+            print(str(error))
+    ''')
+
+
+def test_forward_lookup_lambda_defaults_run_before_saving_the_callback():
+    assert_semantics('''
+        from typing import Callable
+        from pyjs import js
+
+        @js
+        def save(reads: list[Callable[..., object]], read: Callable[..., object]) -> bool:
+            reads.append(read)
+            return True
+
+        reads: list[Callable[..., object]] = []
+        rows: list[list[str]] = [[]]
+        try:
+            print([later for row in rows if save(reads, lambda v=[later]: v) for later in row])
+        except UnboundLocalError:
+            print("missing", len(reads))
+        print([later for i, row in enumerate([["first"], ["last"]])
+               if i == 0 or (save(reads, lambda later=later: later) and save(reads, lambda: later))
+               for later in row])
+        print(reads[0](), reads[1]())
+    ''')
+
+
+def test_forward_lookup_keeps_nested_sources_in_their_own_scope():
+    assert_semantics('''
+        from pyjs import js
+        @js
+        def collect(len: str) -> list[str]:
+            return [later for i in [0, 1] if i == 0 or later == "a0"
+                    for later in [value + str(i) for value in [len]]]
+        print(collect("a"), collect("b"))
+        print([later for i in [0, 1] if i == 0 or later == 1
+               for later in [len([j for j in [0, 1] if j <= i])]])
+    ''')
+
+
+def test_comprehension_shadowing_and_forward_reads_do_not_share_unrelated_targets():
+    assert_semantics('''
+        print([x for x in [1] for i in [1, 2] if [1 for x in [1]] for x in ["done"]])
+        print([x for x in [1] for i in [1, 2] if any(x > 0 for x in [1]) for x in ["done"]])
+        print([x for x in [1] for i in [1, 2] for y in [x for x in [1]] for x in ["done"]])
+        print([later for i, x in enumerate([1, 2]) if i == 0 or later == 9
+               for x in ["done"] for later in [9]])
+        print([later for i, x in enumerate([1, 2])
+               for x in (["done"] if i == 0 or later == 9 else ["no"]) for later in [9]])
+        print([later for i in [0, 1] if i == 0 or later == 9
+               for x in ([1] if i == 0 or later == 9 else [2]) for later in [9]])
+        items: list[str | None] = ["done", None]
+        print([later for i in [0, 1] if i == 0 or later == 9 for x in items if x is not None
+               for y in [x.upper()] for later in [9]])
+    ''')
+
+
+def test_forward_lookup_respects_intervening_guards_and_local_targets():
+    assert_semantics('''
+        values: list[int | str] = ["a", 1]
+        print([later for i in [0, 1] if i == 0 or later == "A"
+               for x in values if isinstance(x, str)
+               for y in [x.upper()] for later in [y]])
+        print([later for i in [0, 1] if i == 0 or later == "A"
+               for x in values for j in [0] if isinstance(x, str)
+               for later in [x.upper()]])
+        print([later for i, x in enumerate(values) if i == 0 or later == "A"
+               if isinstance(x, str) for later in [x.upper()]])
+        print([later for i, x in enumerate(values)
+               if (i == 0 or later == "A") and isinstance(x, str) for later in [x.upper()]])
+        print([later for i in [0, 1] if i == 0 or later == "A"
+               for x in values if isinstance(x, str) if i == 0 or later != "B"
+               for later in [x.upper()]])
+        print([later for i in [0, 1] if i == 0 or later == "A"
+               for y in (["b"] if i == 0 or later == "A" else [])
+               for later in [y for y in ["A"]]])
+        print([later for i in [0, 1] if i == 0 or later == "A"
+               for y in (["b"] if i == 0 or later == "A" else [])
+               for later in (y for y in ["A"])])
+    ''')
+
+
+def test_forward_lookup_keeps_independent_guards_under_negation():
+    assert_semantics('''
+        values: list[int | str] = ["a", 1]
+        print([later for i in [0, 1] if i == 0 or later == "A"
+               for x in values for skip in [False] if not (skip or isinstance(x, int))
+               for y in [x.upper()] for later in [y]])
+        print([later for i in [0, 1] for x in values
+               if not (i == 1 and later != "A" or isinstance(x, int))
+               for later in [x.upper()]])
+        print(list(later for i in [0, 1] for x in values
+                   if not not ((i == 0 or later == "A") and isinstance(x, str))
+                   for later in [x.upper()]))
+    ''')
+
+
+def test_forward_lookup_keeps_field_guards_across_scalar_filter_effects():
+    assert_semantics('''
+        from pyjs import js
+        @js
+        class Box:
+            def __init__(self, value: int | str):
+                self.value = value
+        boxes = [Box("a"), Box(1)]
+        print([later for i, y in enumerate(["a", "b"]) if i == 0 or later == "A"
+               for box in boxes for flag in [False] for skip in [flag]
+               if not (not isinstance(box.value, str) or skip)
+               for y in [box.value.upper()] for later in [y]])
+        print([later for i in [0, 1] if i == 0 or later == "A" for box in boxes
+               if isinstance(box.value, str) if not False if i != 2
+               for later in [box.value.upper()]])
+        print([later for i in [0, 1] for box in boxes for skip in [False]
+               if (i == 0 or later == "A") and isinstance(box.value, str) and (skip or i < 2)
+               for later in [box.value.upper()]])
+        print([later for i in [0, 1] if i == 0 or later == "A"
+               for skip in ([False] if i == 0 or later == "A" else [True])
+               for box in boxes if not skip and isinstance(box.value, str)
+               for later in [box.value.upper()]])
+    ''')
+
+
+def test_forward_lookup_leaves_unrelated_field_checks_to_the_normal_walk():
+    assert_semantics('''
+        from pyjs import js
+        @js
+        class Box:
+            def __init__(self, value: int | str):
+                self.value = value
+                self.other = "A"
+        @js
+        class Other:
+            def __init__(self):
+                self.value = "A"
+        boxes = [Box("a"), Box("a"), Box(1)]
+        other = Other()
+        print([later for i, box in enumerate(boxes) if isinstance(box.value, str)
+               if i == 0 or later == "A" if box.value.upper() == "A"
+               for later in ["A"]])
+        print([later for i, box in enumerate(boxes) if isinstance(box.value, str)
+               if i == 0 or later == "A" if box.value.upper() == "A"
+               for later in [box.other]])
+        print([later for i, box in enumerate(boxes) if isinstance(box.value, str)
+               if i == 0 or later == "A" if box.value.upper() == "A"
+               for later in [other.value]])
+        print([later for i, box in enumerate(boxes) if isinstance(box.value, str)
+               if i == 0 or later == i - 1 for word in [box.value.upper()] if word
+               for later in [i]])
+        print([later for i, box in enumerate(boxes)
+               for take in ([True] if i == 0 or later == "A" else [False])
+               if isinstance(box.value, str) and take and box.value.upper() == "A"
+               for item in ["A"] for later in [item]])
+    ''')
+
+
+def test_forward_lookup_preserves_guards_on_filter_inputs():
+    assert_semantics('''
+        from pyjs import js
+        @js
+        class Box:
+            def __init__(self, value: int | str):
+                self.value = value
+        box = Box("a")
+        texts: list[str | int] = ["a", 1]
+        print([later for i in [0, 1] if i == 0 or later == "A" for text in texts
+               if isinstance(text, str) and isinstance(box.value, str) and text.upper() == "A"
+               for later in [box.value.upper()]])
+        print([later for i in [0, 1] if i == 0 or later == "A"
+               for text in texts if isinstance(text, str)
+               for word in [text.upper()] for take in [word == "A"]
+               if isinstance(box.value, str) if take for later in [box.value.upper()]])
+        print([later for i in [0, 1] if i == 0 or later == "A"
+               for text in [Box("a"), Box(1)] if isinstance(text.value, str)
+               if i >= 0
+               if isinstance(box.value, str) if text.value.upper() == "A"
+               for later in [box.value.upper()]])
+        print([later for i in [0, 1] for text in [Box("a"), Box(1)]
+               if isinstance(text.value, str) if i == 0 or later == "A"
+               if text.value.upper() == "A" if isinstance(box.value, str)
+               for later in [box.value.upper()]])
+    ''')
+
+
+def test_forward_lookup_ignores_incidental_names_in_earlier_filters():
+    assert_semantics('''
+        from pyjs import js
+        @js
+        class Box:
+            def __init__(self, value: str | None):
+                self.value = value
+        box = Box("a")
+        row: Box | int = Box("a")
+        print([later for i in [0, 1] if i == 0 or later == "a"
+               if isinstance(row, Box) if isinstance(row.value, str)
+               for j in [str(i)] if box.value is not None if j
+               for later in [box.value]])
+        rows: list[list[Box] | int] = [[Box("a")], [Box("b"), Box("c")], 1]
+        print([later for i, cells in enumerate(rows) if i == 0 or later == "a"
+               if not isinstance(cells, int) if cells[i].value is not None
+               for j in [0, 1] if box.value is not None if i == j
+               for later in [box.value]])
+    ''')
+
+
+def test_forward_capture_uses_the_assignment_preceding_its_source():
+    assert_semantics('''
+        from typing import Callable
+        from pyjs import js
+        @js
+        def save(reads: list[Callable[[], str]], read: Callable[[], str]) -> bool:
+            reads.append(read)
+            return True
+        reads: list[Callable[[], str]] = []
+        print([later for x in [1] if save(reads, lambda: later.upper())
+               for x in ["done"] for later in [x]])
+        print(reads[0]())
+    ''')
+
+
 def test_reused_comprehension_target_has_one_local_cell():
     assert_semantics('''
         from typing import Callable
@@ -18,6 +315,8 @@ def test_reused_comprehension_target_has_one_local_cell():
         for item in values:
             print(item)
         print(value)
+        # The second write always precedes the read, even on a back edge.
+        print([value for value in [1] for i in [1, 2] for value in ["done"]])
     ''')
 
 
@@ -233,7 +532,7 @@ def test_enumerate_and_zip_infer_each_tuple_item_type():
                 console.log(index, name);
             }
             for (var [name, score] of (function*(iterables){const iterators=iterables.map(value=>value[Symbol.iterator]());while(iterators.length){const values=iterators.map(iterator=>iterator.next());if(values.some(value=>value.done))return;yield values.map(value=>value.value)}})([['a'], [3]])) {
-                console.log(name, score);
+                console.log([name, score].join(' '));
             }
         }
         """,

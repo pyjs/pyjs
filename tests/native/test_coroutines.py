@@ -306,9 +306,10 @@ def main() -> str:
     assert not result.native.stderr
 
 
-def test_async_entry_point_requires_an_explicit_driver():
+@pytest.mark.parametrize("launch", ["", "main()", "if __name__ == '__main__': main()"])
+def test_async_entry_point_requires_an_explicit_driver(launch):
     with pytest.raises(LLVMUnsupported, match="entry points must be synchronous"):
-        transpile_llvm('async def main() -> str: return "value"')
+        transpile_llvm('async def main() -> str: return "value"\n' + launch)
 
 
 @pytest.mark.parametrize("inherited", [False, True])

@@ -12,6 +12,7 @@ from graphlib import CycleError, TopologicalSorter
 
 from pyjs import python as python_builtins
 from pyjs.decorators import is_empty_inline
+from pyjs.javascript.console import javascript_host, node_console, read_utf8_line
 from pyjs.numeric import (
     ArrayFormat,
     NumericFormat,
@@ -79,6 +80,7 @@ from .type_relations import (
     literal_member_for_value,
     merge_conditional_types,
     merge_return_types,
+    receiver_declarations,
     structural_method_names,
     substitute_type_variables,
 )
@@ -410,6 +412,19 @@ def analyzed_iterable_protocol(value) -> IterableProtocol | None:
         value_obj(*([object_type] * type_argument_count)),
         representation,
     )
+
+
+def inline_argument_protocol(value):
+    # Inherited native methods can still be lazy after generic specialization.
+    # Resolve their signatures before emission without retaining iterator code.
+    while True:
+        try:
+            return analyzed_iterable_protocol(value)
+        except DependencyError as dependency:
+            method = dependency.class_or_func
+            if not isinstance(method, Function) or method.is_analyzed:
+                raise
+            annotate_types(method)
 
 
 def type_has_ordinary_float(value_type, representation) -> bool:
@@ -884,7 +899,7 @@ def declared_protocol_method(cls, name, declaration):
     """
     method = cls.find_attrs(name)
     declared = declaration.fget if isinstance(declaration, property) else declaration
-    return method if isinstance(method, Function) and method.py_func is declared else None
+    return method if isinstance(method, Function) and method.py_declaration is declared else None
 
 
 def runtime_dunder_methods(value_type, *method_names):
@@ -1096,6 +1111,55 @@ def accepts_static_array_argument(function: Function) -> bool:
     )
 
 
+def javascript_format_protocols(visitor, call, arguments, methods):
+    # A fresh empty display can have erased type object, but it cannot
+    # contain a user-defined renderer. It still needs Python formatting.
+    types = []
+    empty_display = False
+    for argument in arguments:
+        if (isinstance(argument, ast.Dict) and not argument.keys
+                or isinstance(argument, (ast.List, ast.Tuple, ast.Set)) and not argument.elts):
+            empty_display = True
+            continue
+        value_type = analyzed_value_type(argument)
+        receiver = visitor.exact_receiver(getattr(argument, "python_node", None), value_type)
+        if receiver is not None:
+            call.exact_protocols = (*call.exact_protocols, (receiver, methods))
+        else:
+            types.append(value_type)
+
+    seen = set()
+    protocols = []
+
+    def retain(value_type, names):
+        for member in get_type_members(value_type):
+            if (member, names) in seen:
+                continue
+            seen.add((member, names))
+            if isinstance(member, TypedDictClass):
+                for key in member.annotations:
+                    retain(member.field_type(key), ("__repr__",))
+            elif not member.container.scope.is_builtins:
+                protocols.append((member, names))
+            elif member.generic_name in {"list", "tuple", "set", "dict"}:
+                for item in (member.generic_types or {}).values():
+                    retain(item, ("__repr__",))
+            elif member.generic_name == "object":
+                protocols.append((member, names))
+                # An erased argument may itself be a container. Its items
+                # need repr even when their own top-level str takes priority.
+                if "__str__" in names:
+                    protocols.append((member, ("__repr__",)))
+
+    for value_type in types:
+        retain(value_type, methods)
+    return protocols, empty_display or bool(call.exact_protocols) or any(
+        not member.container.scope.is_builtins
+        or member.generic_name in {"object", "type", "list", "dict", "set"}
+        for member, _ in seen
+    )
+
+
 class LoopBreakFinder(ast.NodeVisitor):
     def __init__(self):
         self.found = False
@@ -1241,6 +1305,51 @@ class _CallAnalysis:
             result_representation,
         )
         return result
+
+    def runtime_call(self, runtime, result_type, args):
+        """Call a selected helper with already analyzed arguments."""
+        helper = resolve_imported(runtime, self.visitor.module)
+        if not helper.signature_analyzed:
+            raise DependencyError(helper)
+        return self.visitor.call_node(
+            self.node, BUILTINS.search(result_type),
+            func=Name(helper, runtime_dependency=helper), args=args, keywords=[],
+        )
+
+    @staticmethod
+    def numeric_argument(value):
+        numbers = (BUILTINS.search("int"), BUILTINS.search("float"), BUILTINS.search("bool"))
+        return all(member in numbers for member in get_type_members(analyzed_value_type(value)))
+
+    def integer_conversion(self, runtime):
+        call = self.standard()
+        if call.keywords or len(call.args) > 1:
+            return call
+        integer = BUILTINS.search("int")
+        if not call.args:
+            return Constant(integer, value=0)
+        value, = call.args
+        if isinstance(value, Constant) and type(value.value) in (int, bool):
+            return Constant(integer, value=int(value.value))
+        source = analyzed_value_type(value)
+        numeric = analyzed_numeric_format(value)
+        if source is BUILTINS.search("bool"):
+            return self.visitor.normalize_integer_index_value(self.node, value)
+        if (source is integer and numeric is not None
+                and numeric.kind == "integer" and numeric.bits <= 32):
+            # Drop the storage format on the result, not on the operand.
+            return StaticCast(call.value_obj, value, lineno=self.node.lineno)
+        if self.numeric_argument(value):
+            return self.runtime_call(runtime, "int", call.args)
+        return call
+
+    def float_conversion(self, runtime):
+        call = self.standard()
+        if len(call.args) != 1 or call.keywords:
+            return call
+        if self.numeric_argument(call.args[0]):
+            return call
+        return self.runtime_call(runtime, "float", call.args)
 
     def round(self, runtime):
         result = self.standard()
@@ -1837,32 +1946,39 @@ class _CallAnalysis:
             ),
         )
 
-    def argument_dunders(self, *method_names):
+    def print_arguments(self, *, joined, fallback, writer):
         result = self.standard()
-        methods = [
-            method
-            for argument in result.args
-            for method in runtime_dunder_methods(
-                analyzed_value_type(argument),
-                *method_names,
-            )
-        ]
-        result.runtime_methods = tuple(
-            dict.fromkeys((*result.runtime_methods, *methods))
+        protocols, needs_renderer = javascript_format_protocols(
+            self.visitor, result, result.args, ("__str__", "__repr__")
         )
+        if not joined and not needs_renderer:
+            return result
+        # Tuples need a distinct formatter because JS erases them to arrays.
+        self.stringify_arguments("tuple", deferred=True, fallback=fallback)
+        if (any(isinstance(arg, ast.Starred) for arg in result.args)
+                or any(kw.arg != "sep" for kw in result.keywords)
+                or joined and any(name.startswith("_stringify") for name in result.dependency_objects)):
+            result.dependency_objects["_writer"] = resolve_imported(writer, self.visitor.module)
+        result.runtime_protocols = (*result.runtime_protocols, *protocols)
         return result
 
-    def stringify_arguments(self, *type_names):
+    def stringify_arguments(self, *type_names, deferred=False, fallback=None):
         result = self.standard()
         for index, argument in enumerate(result.args):
             argument_type = analyzed_value_type(argument)
-            if (
-                not isinstance(argument_type, Class)
-                or argument_type.generic_name not in type_names
-            ):
+            if not any(is_builtin_class(argument_type, name) for name in type_names):
+                if fallback is not None and (helper := fallback(argument_type)) is not None:
+                    result.dependency_objects[f"_stringify{index}"] = resolve_imported(helper, self.visitor.module)
                 continue
             method = argument_type.find("__str__")
             assert isinstance(method, Function)
+            if deferred or isinstance(argument, ast.Starred):
+                # Keep the original argument alive until all remaining
+                # arguments have run; they may mutate it before rendering.
+                helper = method.inline_call
+                assert helper is not None
+                result.dependency_objects[f"_stringify{index}"] = resolve_imported(helper, self.visitor.module)
+                continue
             return_type = method.return_type or method.declared_return_type
             assert isinstance(return_type, Class)
             result.args[index] = self.visitor.call_node(
@@ -2411,20 +2527,84 @@ def without_docstring(statements: list[ast.stmt]) -> list[ast.stmt]:
     return statements
 
 
-class ComprehensionScope(LocalScope):
-    def __init__(self, parent, resolve):
+def implied_conditions(test, when_true, *, unavailable=None):
+    """Yield guaranteed outcomes, keeping independently analyzable subtrees intact."""
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        yield from implied_conditions(test.operand, not when_true, unavailable=unavailable)
+    elif isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) == when_true:
+        for value in test.values:
+            yield from implied_conditions(value, when_true, unavailable=unavailable)
+    elif unavailable is not None:
+        # Even a true OR, which proves neither operand, can have effects.
+        if unavailable.isdisjoint(expression_reads(test)):
+            yield test, when_true
+    elif not isinstance(test, ast.BoolOp):
+        yield test, when_true
+
+
+class LambdaScope(LocalScope):
+    pass
+
+
+COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def expression_reads(node, bound=frozenset()):
+    """Names resolved outside the expression's own lexical scopes."""
+    if isinstance(node, ast.Name):
+        if isinstance(node.ctx, ast.Load) and node.id not in bound:
+            yield node.id
+        return
+    if isinstance(node, ast.Lambda):
+        yield from expression_reads(node.args, bound)
+        parameters = {arg.arg for arg in ast.iter_child_nodes(node.args) if isinstance(arg, ast.arg)}
+        yield from expression_reads(node.body, bound | parameters)
+        return
+    if isinstance(node, COMPREHENSIONS):
+        yield from expression_reads(node.generators[0].iter, bound)
+        local = bound | {part.id for clause in node.generators for part in ast.walk(clause.target)
+                         if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Store)}
+        for index, clause in enumerate(node.generators):
+            if index:
+                yield from expression_reads(clause.iter, local)
+            for test in clause.ifs:
+                yield from expression_reads(test, local)
+        if isinstance(node, ast.DictComp):
+            yield from expression_reads(node.key, local)
+            yield from expression_reads(node.value, local)
+        else:
+            yield from expression_reads(node.elt, local)
+        return
+    for child in ast.iter_child_nodes(node):
+        yield from expression_reads(child, bound)
+
+
+class ComprehensionLoopScope(LocalScope):
+    def __init__(self, parent, comprehension):
         super().__init__(parent)
+        self.comprehension = comprehension
+
+    def search(self, name):
+        # Only an expression resolving this binding observes the back edge.
+        # A nested target or parameter may hide it; lookup() also serves
+        # bookkeeping for stores and does not count as a read.
+        if name in self.names:
+            self.comprehension.shared.add(name)
+        return super().search(name)
+
+
+class ComprehensionScope(LocalScope):
+    def __init__(self, parent, expression, resolve):
+        super().__init__(parent)
+        self.expression = expression
         self.resolve = resolve
+        self.shared = set()
+        self.forward_targets = set()
 
     def search(self, name):
         if name not in self.names and self.resolve is not None:
             self.resolve(name)
         return super().search(name)
-
-    def lookup(self, name):
-        if name not in self.names and self.resolve is not None:
-            self.resolve(name)
-        return super().lookup(name)
 
 
 def flow_source_site(statement):
@@ -2441,9 +2621,8 @@ class InferenceVisitor(ast.NodeVisitor):
         self.func = func
         self.scope = scope or func.scope
         self.assignment_scope = func.scope
-        # Parent of the current deferred expression; proofs below this scope
-        # belong to its execution, while enclosing proofs belong to creation.
-        self.deferred_parent = None
+        # Proofs below this parent belong to execution, enclosing ones to creation.
+        self.deferred: tuple[LocalScope, ast.Lambda | ast.GeneratorExp] | None = None
         self.assignment_target: ast.AST | None = None
         self.contextual_types: dict[ast.AST, Class | UnionType] = {}
         self.contextual_numeric_formats: dict[ast.AST, NumericFormat] = {}
@@ -2466,6 +2645,7 @@ class InferenceVisitor(ast.NodeVisitor):
         self.flow_widenings: dict[tuple, set[str]] = {}
         self.pending_flow_widenings: dict[tuple, set[str]] = {}
         self.written_names: dict[ast.AST, frozenset[str]] = {}
+        self.forward_protocols: dict[ast.expr, IterableProtocol] | None = None
 
     def visit(self, node):
         result = super().visit(node)
@@ -3067,7 +3247,7 @@ class InferenceVisitor(ast.NodeVisitor):
             apply_representation(call.value_obj, representation)
         return call
 
-    def function_reference(self, function: Function, node: ast.AST):
+    def function_reference(self, function: Function, node: ast.AST, *, variants=()):
         if node is self.direct_call_target:
             return None
         target = self.direct_call_target
@@ -3383,6 +3563,7 @@ class InferenceVisitor(ast.NodeVisitor):
             is_async = False
             accepts_expected_count = expected.parameter_types is None or (
                 expected.minimum_arguments == len(parameter_types) == len(expected.parameter_types)
+                and value.obj.accepts_arity(expected.minimum_arguments)
             )
         elif callable_function is not None:
             if (
@@ -3692,8 +3873,8 @@ class InferenceVisitor(ast.NodeVisitor):
         if not when_true:
             if not nonmatching:
                 return None
-            return value_node, UnionType(types=nonmatching).type
-        if matching and not any(
+            value_type = UnionType(types=nonmatching).type
+        elif matching and not any(
             is_isinstance_match(target, member)
             for member in nonmatching
             for target in target_types
@@ -3793,17 +3974,10 @@ class InferenceVisitor(ast.NodeVisitor):
 
         if not isinstance(test, ast.BoolOp):
             return []
-        if isinstance(test.op, ast.And):
-            all_values_are_known = when_true
-        else:
-            assert isinstance(test.op, ast.Or)
-            all_values_are_known = not when_true
-        if not all_values_are_known:
-            return []
         narrowings = []
         visitor = self
-        for value in test.values:
-            value_narrowings = visitor.get_condition_narrowings(value, when_true)
+        for value, outcome in implied_conditions(test, when_true):
+            value_narrowings = visitor.get_condition_narrowings(value, outcome)
             narrowings.extend(value_narrowings)
             for value_node, value_type in value_narrowings:
                 visitor = visitor.narrow(value_node, value_type)
@@ -3823,7 +3997,8 @@ class InferenceVisitor(ast.NodeVisitor):
         visitor = type(self)(self.func, scope)
         visitor.assignment_scope = self.assignment_scope
         visitor.written_names = self.written_names
-        visitor.deferred_parent = self.deferred_parent
+        visitor.forward_protocols = self.forward_protocols
+        visitor.deferred = self.deferred
         visitor.loop_break_collectors = self.loop_break_collectors
         visitor.pending_finally_breaks = self.pending_finally_breaks
         visitor.flow_widenings = self.flow_widenings
@@ -3971,7 +4146,9 @@ class InferenceVisitor(ast.NodeVisitor):
                        and node.attr in self.attribute_names(member._self)
                        for member in get_type_members(receiver))
 
-        return self.narrow(value_node, value_type) if readable(value_node) else self
+        if not readable(value_node):
+            return self
+        return self.narrow(value_node, value_type)
 
     def initialized_conditions(self, analyzed: ast.If):
         for when_true, narrowings in enumerate(analyzed.condition_narrowings):
@@ -4746,7 +4923,9 @@ class InferenceVisitor(ast.NodeVisitor):
                     value = value.narrowed_from
             elif target.id in self.scope.names:
                 return
-            self.scope.add(value.reassign(target.id, self.scope, self.func))
+            isolated = value.reassign(target.id, self.scope, self.func)
+            isolated.storage_binding = value.storage_declaration
+            self.scope.add(isolated)
 
     def capture_assignment_value(self, value):
         # Executable-scope names remain unique across branch visitors and cannot
@@ -5101,7 +5280,7 @@ class InferenceVisitor(ast.NodeVisitor):
         ):
             item_obj = item_type("$unpack", self.scope, self.func)
             apply_representation(item_obj, item_representation)
-            item = UnpackItem(item_obj, index, lineno=target.lineno)
+            item = UnpackItem(item_obj, index, value, lineno=target.lineno)
             assignment = ast.Assign(
                 targets=[item_target],
                 value=item,
@@ -5664,6 +5843,15 @@ class InferenceVisitor(ast.NodeVisitor):
     def resolve_implicit_attribute(self, node, value):
         return analyzed_value_type(value).find(node.attr)
 
+    def exact_receiver(self, node, cls):
+        if (not isinstance(node, (ast.Name, ast.Call)) or not isinstance(cls, Class)
+                or not cls.subclasses or cls.container.scope.is_builtins):
+            return None
+        if self.func.field_flow is None:
+            self.func.field_flow = FieldFlow(self.func)
+        flow = self.func.field_flow
+        return flow.exact_class(flow.origin(node))
+
     def checked_receiver(self, node, value, optional, present):
         obj = present("$receiver", self.scope, self.func)
         apply_representation(obj, narrowed_representation(optional, analyzed_representation(value), present))
@@ -6064,16 +6252,10 @@ class InferenceVisitor(ast.NodeVisitor):
                     parameters=tuple(getattr(param, "representation", None) for param in attr.params),
                     result=result_representation,
                 ))
-            if (not union_functions and attr.is_method
-                    and isinstance(node.value, ast.Name) and isinstance(value_obj, Instance)
-                    and isinstance(value_obj.cls, Class) and value_obj.cls.subclasses
-                    and not value_obj.cls.container.scope.is_builtins):
-                if self.func.field_flow is None:
-                    self.func.field_flow = FieldFlow(self.func)
-                flow = self.func.field_flow
-                owner = flow.exact_class(flow.origin(node.value))
+            if not union_functions and attr.is_method and isinstance(value_obj, Instance):
+                owner = self.exact_receiver(node.value, value_obj.cls)
                 attribute.exact_receiver = owner is not None and owner.find_attrs(node.attr) is attr
-            runtime_dependency = self.function_reference(attr, node)
+            runtime_dependency = self.function_reference(attr, node, variants=union_functions)
             if runtime_dependency is not None:
                 return RuntimeFunctionReference(
                     attr,
@@ -6087,11 +6269,53 @@ class InferenceVisitor(ast.NodeVisitor):
             self.inline_class_reference(attr, node)
         return attribute
 
+    def captured_binding(self, binding):
+        if self.deferred is None:
+            return False
+        parent, _ = self.deferred
+        scope = self.scope
+        while scope is not parent:
+            if scope is binding.scope:
+                return False
+            scope = scope.parent
+        return True
+
+    def deferred_binding(self, binding):
+        declaration = binding.storage_declaration
+        if not self.captured_binding(declaration):
+            return binding
+        _, expression = self.deferred
+        scope = declaration.scope
+        # Flow scopes, including loop entries, do not own captured cells.
+        while isinstance(scope, LocalScope) and not isinstance(
+            scope, (FunctionScope, LambdaScope, ComprehensionScope)
+        ):
+            scope = scope.parent
+        if isinstance(scope, LambdaScope):
+            # A parameter is local to this invocation; an enclosing function's
+            # assignments to the same spelling cannot replace it.
+            return binding
+        if isinstance(scope, ComprehensionScope):
+            if scope.expression is expression:
+                return binding
+            # The next iteration writes this cell even if its filter fails.
+            scope.shared.add(declaration.name)
+            return declaration if self.captured_binding(binding) else binding
+        if declaration is binding or not self.captured_binding(binding):
+            return binding
+        if self.func.field_flow is None:
+            self.func.field_flow = FieldFlow(self.func)
+        if self.func.field_flow.may_rebind(expression, binding.name):
+            return declaration
+        return binding
+
     def visit_Name(self, node: ast.Name):
         try:
             value = self.scope.search(node.id)
         except NameError:
             self.fail_name_lookup(node)
+        if self.deferred is not None and isinstance(value, Instance):
+            value = self.deferred_binding(value)
         if node.id == "super":
             name = Name(value, id="super")
             owner = self.func
@@ -7260,7 +7484,7 @@ class InferenceVisitor(ast.NodeVisitor):
         if (
             args
             and numeric.kind == "integer"
-            and numeric.domain == "portable"
+            and numeric.domain in {"portable", "javascript"}
             and any(member.generic_name == "float" for member in get_type_members(analyzed_value_type(args[0])))
         ):
             source = getattr(args[0], "python_node", args[0])
@@ -8629,7 +8853,7 @@ class InferenceVisitor(ast.NodeVisitor):
         if (
             args
             and numeric_constructor_format.kind == "integer"
-            and numeric_constructor_format.domain == "portable"
+            and numeric_constructor_format.domain in {"portable", "javascript"}
             and analyzed_value_type(value).generic_name == "float"
             and (literal := float_literal(getattr(value, "python_node", value)))
             is not None
@@ -8663,6 +8887,8 @@ class InferenceVisitor(ast.NodeVisitor):
 
     def numeric_cast(self, value, storage_format):
         """Convert one result without relabeling the source expression/storage."""
+        if getattr(value, "numeric_cast", None) == storage_format:
+            return value
         numeric_name = "int" if storage_format.kind == "integer" else "float"
         numeric_type = BUILTINS.search(numeric_name)
         value_obj = numeric_type(
@@ -9332,13 +9558,19 @@ class InferenceVisitor(ast.NodeVisitor):
             return Constant(none_type, value=None)
         self.ensure_call_signature_ready(node, called_function)
         self.expand_static_call_keywords(node, call_target)
+        analysis_function = called_function
+        if (analysis_function is None and numeric_constructor_format is None
+                and isinstance(call_target, Class) and call_target.container.scope.is_builtins):
+            # Builtin constructors use the class as their call target, but
+            # their inline implementation and analysis hook live on __init__.
+            analysis_function = call_target.inline_constructor
         if (
-            called_function is not None
-            and called_function.analysis is not None
+            analysis_function is not None
+            and analysis_function.analysis is not None
             and node not in self.active_call_analysis
         ):
-            return called_function.analysis(_CallAnalysis(
-                self, node, called_function,
+            return analysis_function.analysis(_CallAnalysis(
+                self, node, analysis_function,
                 receiver=func.value if isinstance(func, Attribute) else None,
             ))
         (
@@ -10382,7 +10614,14 @@ class InferenceVisitor(ast.NodeVisitor):
         return args, keywords
 
     def normalize_integer_index_value(self, source, value):
-        if _ACTIVE_ENVIRONMENT.get().name != "js" or not any(
+        if _ACTIVE_ENVIRONMENT.get().name != "js":
+            return value
+        if analyzed_value_type(value) is BUILTINS.search("bool"):
+            return self.call_node(
+                source, BUILTINS.search("int"), func=Name(BUILTINS.search("bool_to_int")),
+                args=[value], keywords=[],
+            )
+        if not any(
             python_builtins.is_int64_format(numeric)
             for numeric in possible_numeric_formats((value,))
         ):
@@ -12482,8 +12721,8 @@ class InferenceVisitor(ast.NodeVisitor):
                 f"got {len(parameters)}",
                 help="Define the lambda with the callable's expected parameters.",
             )
-        visitor = type(self)(self.func, LocalScope(self.scope))
-        visitor.deferred_parent = self.scope
+        visitor = type(self)(self.func, LambdaScope(self.scope))
+        visitor.deferred = self.scope, node
         parameter_representations = parameter_representations or (None,) * len(
             parameter_types
         )
@@ -15061,7 +15300,7 @@ class InferenceVisitor(ast.NodeVisitor):
         return self.sequence_comprehension(node, "list", ListComp)
 
     def sequence_comprehension(self, node, collection, expression):
-        visitor, generators = self.analyze_comprehension_generators(node)
+        visitor, generators, scope = self.analyze_comprehension_generators(node)
         contextual_type = contextual_collection_type(self.contextual_types.get(node), collection)
         representation = self.contextual_representations.get(node)
         elt = visitor.visit_contextual_expression(
@@ -15074,17 +15313,76 @@ class InferenceVisitor(ast.NodeVisitor):
             elt=elt,
             generators=generators,
         )
-        result.scope = visitor.scope
+        visitor.finish_comprehension(node, result, scope)
         set_analyzed_representation(
             result,
             compound_representation(arguments=(analyzed_representation(elt),)),
         )
         return result
 
+    def finish_comprehension(self, node, result, scope):
+        result.scope = self.scope
+        result.shared_target = bool(scope.shared)
+        result.forward_targets = scope.forward_targets
+        if scope.shared:
+            self.comprehension_bindings(result, node, scope.shared)
+
+    def comprehension_bindings(self, analyzed, source, names=None):
+        bindings = {}
+        for generator in analyzed.generators:
+            for target in ast.walk(generator.target):
+                if not isinstance(target, ast.Name) or names is not None and target.id not in names:
+                    continue
+                layout = analyzed_value_type(target), analyzed_representation(target)
+                previous = bindings.get(target.id)
+                if previous is not None and (not same_analyzer_type(previous[0], layout[0])
+                                             or representations_conflict((previous, layout))):
+                    self.fail(source, DiagnosticCode.UNSUPPORTED_SYNTAX,
+                              "comprehension targets cannot change type or representation",
+                              help="Use distinct loop-variable names for different item types.")
+                bindings[target.id] = layout
+        return bindings
+
     def comprehension_visitor(self):
         visitor = type(self)(self.func, LocalScope(self.scope))
-        visitor.deferred_parent = self.deferred_parent
+        visitor.deferred = self.deferred
+        visitor.forward_protocols = {} if self.forward_protocols is None else self.forward_protocols
         return visitor
+
+    @staticmethod
+    def comprehension_back_edges(writes):
+        # A target assigned on both sides of a loop can carry a previous
+        # iteration's value into that loop. A fresh target shadows it.
+        carried = [set() for _ in writes]
+        last = {}
+        for index, names in enumerate(writes):
+            for name in names:
+                start = last.get(name, index) + 1
+                last[name] = index
+                for loop in range(start, index):
+                    carried[loop].add(name)
+        return carried
+
+    def comprehension_loop_entry(self, scope, written):
+        # A nested assignment reaches the next iteration of this loop. Drop
+        # earlier filters on these cells, but never pull a shadowed function
+        # local into the comprehension or force lookup of an unbound target.
+        if not written:
+            return self
+        current = self.scope
+        resets = {}
+        while current is not scope.parent:
+            for name, binding in current.names.items():
+                root = name.partition(".")[0]
+                if root in written and name not in resets and isinstance(binding, Instance):
+                    resets[name] = binding.storage_declaration
+            current = current.parent
+        if not resets:
+            return self
+        entry = ComprehensionLoopScope(self.scope, scope)
+        for name, declaration in resets.items():
+            entry.add(declaration, name)
+        return self.child_visitor(LocalScope(entry))
 
     def analyze_comprehension_generators(self, node):
         visitor = self.comprehension_visitor()
@@ -15100,59 +15398,210 @@ class InferenceVisitor(ast.NodeVisitor):
         # throughout the body, even in filters preceding its first assignment.
         outer = node.generators[0].iter
         iter_node = visitor.mapping_keys_iterable(visitor.visit(outer))
-        sources = {0: (iter_node, visitor.require_iterable(outer, iter_node))}
+        outer_source = iter_node, visitor.require_iterable(outer, iter_node)
+        writes = [visitor.statement_writes(generator.target) for generator in node.generators]
+        carried = self.comprehension_back_edges(writes)
         targets = {}
-        for index, generator in enumerate(node.generators):
-            for target in ast.walk(generator.target):
-                if isinstance(target, ast.Name):
-                    targets.setdefault(target.id, index)
+        for index, names in enumerate(writes):
+            for name in names:
+                targets.setdefault(name, index)
         resolving = set()
+        entered = -1
 
-        def source(index):
-            if index not in sources:
-                expression = node.generators[index].iter
-                if index in resolving:
-                    self.fail(expression, DiagnosticCode.UNSUPPORTED_SYNTAX,
-                              "cannot infer cyclic comprehension target types",
-                              help="Use independently typed iterable sources for comprehension targets.")
-                resolving.add(index)
-                value = visitor.mapping_keys_iterable(visitor.visit(expression))
-                sources[index] = value, visitor.require_iterable(expression, value)
-                resolving.remove(index)
-            return sources[index]
+        def source(index, reader):
+            if index == 0:
+                return outer_source
+            expression = node.generators[index].iter
+            if index in resolving:
+                self.fail(expression, DiagnosticCode.UNSUPPORTED_SYNTAX,
+                          "cannot infer cyclic comprehension target types",
+                          help="Use independently typed iterable sources for comprehension targets.")
+            resolving.add(index)
+            value = reader.mapping_keys_iterable(reader.visit(expression))
+            resolving.remove(index)
+            return value, reader.require_iterable(expression, value)
+
+        def projected_protocol(index, reader):
+            # Repeated lookahead at a closed nested source can double the
+            # work at every level. Never share analyzed nodes or skip the
+            # ordinary walk, which binds captures and checks effects.
+            expression = node.generators[index].iter
+            protocols = visitor.forward_protocols
+            if expression in protocols:
+                return protocols[expression]
+            _, protocol = source(index, reader)
+            if not any(isinstance(part, COMPREHENSIONS) for part in ast.walk(expression)):
+                return protocol
+            names = set(expression_reads(expression))
+            if not names.issubset(BUILTINS.scope.names):
+                return protocol
+            scope = reader.scope
+            while scope is not None:
+                if not names.isdisjoint(scope.names):
+                    return protocol
+                scope = scope.parent
+            protocols[expression] = protocol
+            return protocol
+
+        def bind(reader, index, protocol):
+            self.bind_comprehension_target(reader, node.generators[index].target,
+                                           protocol.item_type, protocol.item_representation)
+
+        def enter(reader, index, protocol):
+            if index and isinstance(node, ast.GeneratorExp):
+                # The source runs under the previous filter, but this loop
+                # can resume after yielding without testing that filter again.
+                reader.deferred = reader.scope, node
+            if protocol is None:
+                return reader.comprehension_loop_entry(comprehension_scope, carried[index] | writes[index])
+            reader = reader.comprehension_loop_entry(comprehension_scope, carried[index])
+            reader = reader.invalidate_written_narrowings([node.generators[index].target])
+            bind(reader, index, protocol)
+            return reader
+
+        def field_reads(expression):
+            for part in ast.walk(expression):
+                if isinstance(part, ast.Attribute):
+                    root = part.value
+                    while isinstance(root, ast.Attribute):
+                        root = root.value
+                    if isinstance(root, ast.Name):
+                        yield ast.unparse(part)
+
+        def prerequisites(later):
+            # A source feeding the declaration must resolve. Filter inputs
+            # can also affect it (e.g. __bool__ can mutate a guarded field),
+            # but must not create a cycle through the declaration itself.
+            needed = set(expression_reads(node.generators[later].iter))
+            filters = set()
+            required, optional = set(), set()
+            proofs = {}
+            for step in range(later - 1, entered - 1, -1):
+                generator = node.generators[step]
+                if generator.ifs:
+                    # A comprehension's next iteration may mutate any field.
+                    # Only the immediately following source can rely on a
+                    # stored-field guard here. Local proofs can live longer.
+                    fields = set()
+                    if step + 1 == later or step + 1 in required or step + 1 in optional:
+                        fields = set(field_reads(node.generators[step + 1].iter))
+                        fields.intersection_update(path for test in generator.ifs for path in field_reads(test))
+                    if fields:
+                        for test in generator.ifs:
+                            filters.update(expression_reads(test))
+                            fields.update(field_reads(test))
+                    # Every input we evaluate for an effect needs its own
+                    # proofs too, including transitive filter-only sources.
+                    proofs[step] = needed | filters, fields
+                if step == entered or step in resolving:
+                    continue
+                if not needed.isdisjoint(writes[step]):
+                    required.add(step)
+                    needed.difference_update(writes[step])
+                    needed.update(expression_reads(generator.iter))
+                    filters.difference_update(writes[step])
+                elif not filters.isdisjoint(writes[step]):
+                    optional.add(step)
+                    filters.difference_update(writes[step])
+                    filters.update(expression_reads(generator.iter))
+            return required, optional, proofs
+
+        def filter_condition(reader, test, outcome=True):
+            condition = reader.truth_test(test, reader.visit(test))
+            return condition, reader.narrow_for_condition(test, outcome)
+
+        def guard_operands(term):
+            # A class argument or a subscript index is not the value
+            # being narrowed. Keep only possible subjects, including the
+            # operand of a backend's exact type comparison.
+            if isinstance(term, ast.Compare):
+                for side in (term.left, *term.comparators):
+                    if isinstance(side, ast.Call):
+                        yield from side.args[:1]
+                    else:
+                        yield side
+            elif isinstance(term, ast.Call):
+                yield from term.args[:1]
+            else:
+                yield term
+
+        def project_filters(reader, tests, unavailable, needed, fields):
+            # Leave unrelated filters to the ordinary walk. In particular,
+            # never recursively check nested filters to infer a declaration.
+            if not fields and not needed:
+                return reader
+            guarded = False
+            for test in tests:
+                for part in ast.walk(test):
+                    if isinstance(part, ast.NamedExpr) and part.target.id in needed:
+                        reader.visit(part)
+                for term, outcome in implied_conditions(test, True, unavailable=unavailable):
+                    # Even narrowing an attribute can visit its receiver.
+                    # A nested comprehension is already an unknown effect.
+                    if any(isinstance(part, COMPREHENSIONS) for part in ast.walk(term)):
+                        continue
+                    try:
+                        if guarded:
+                            _, reader = filter_condition(reader, term, outcome)
+                            continue
+                        operands = tuple(guard_operands(term))
+                        field = any(isinstance(value, ast.Attribute) and ast.unparse(value) in fields
+                                    for value in operands)
+                        if field or any(isinstance(value, ast.Name) and value.id in needed for value in operands):
+                            narrowed = reader.narrow_for_condition(term, outcome)
+                            guarded = field and narrowed is not reader
+                            reader = narrowed
+                    except CompilationError:
+                        # Both narrowing and truth testing can visit receivers
+                        # whose proofs are still missing. The ordinary walk
+                        # checks each term with its actual preceding filters.
+                        continue
+            return reader
 
         def resolve(name):
             if name in targets:
-                index = targets[name]
-                _, protocol = source(index)
-                self.bind_comprehension_target(target_visitor, node.generators[index].target,
-                                               protocol.item_type, protocol.item_representation)
+                later = targets[name]
+                # Infer a forward declaration only. The actual source must
+                # be analyzed in its own clause, after any intervening loops.
+                reader = visitor.child_visitor(LocalScope(visitor.scope))
+                unavailable = {root for root, first in targets.items() if first > entered}
+                required, optional, proofs = prerequisites(later)
+                for step in range(entered, later):
+                    generator = node.generators[step]
+                    if step > entered:
+                        available = step in optional and unavailable.isdisjoint(expression_reads(generator.iter))
+                        intermediate = projected_protocol(step, reader) if step in required or available else None
+                        reader = enter(reader, step, intermediate)
+                        if intermediate is None:
+                            unavailable.update(writes[step])
+                        else:
+                            unavailable.difference_update(writes[step])
+                    if generator.ifs:
+                        reader = project_filters(reader, generator.ifs, unavailable, *proofs[step])
+                protocol = projected_protocol(later, reader)
+                comprehension_scope.shared.add(name)
+                comprehension_scope.forward_targets.add(name)
+                # Unpacking must not install siblings before the real write.
+                projection = visitor.child_visitor(LocalScope(comprehension_scope))
+                bind(projection, later, protocol)
+                declaration = comprehension_scope.add(projection.scope.names[name])
+                declaration.forward_scope = comprehension_scope
 
-        visitor.scope = comprehension_scope = ComprehensionScope(self.scope, resolve)
-        target_visitor = visitor
+        visitor.scope = comprehension_scope = ComprehensionScope(self.scope, node, resolve)
         if isinstance(node, ast.GeneratorExp):
             # The outer iterable was evaluated above, in the enclosing scope.
             # Only the remaining clauses/body execute after construction.
-            visitor.deferred_parent = self.scope
+            visitor.deferred = self.scope, node
         generators = []
         for index, generator_node in enumerate(node.generators):
-            iter_node, protocol = source(index)
-            # The source still uses the previous target's proofs. Assigning the
-            # next item then invalidates both that name and its field proofs.
-            visitor = visitor.invalidate_written_narrowings([generator_node.target])
-            self.bind_comprehension_target(
-                visitor,
-                generator_node.target,
-                protocol.item_type,
-                protocol.item_representation,
-            )
+            iter_node, protocol = source(index, visitor)
+            visitor = enter(visitor, index, protocol)
             target = visitor.visit(generator_node.target)
+            entered = index
             conditions = []
-            for condition in generator_node.ifs:
-                conditions.append(visitor.truth_test(condition, visitor.visit(condition)))
-                # Later filters, inner sources and the result execute only
-                # after this filter passed. Keep their ordinary flow proofs.
-                visitor = visitor.narrow_for_condition(condition, True)
+            for test in generator_node.ifs:
+                condition, visitor = filter_condition(visitor, test)
+                conditions.append(condition)
             generator = ast.comprehension(
                 target=target,
                 iter=iter_node,
@@ -15163,7 +15612,7 @@ class InferenceVisitor(ast.NodeVisitor):
             generators.append(generator)
         # Do not retain the source-inference closure after all targets are typed.
         comprehension_scope.resolve = None
-        return visitor, generators
+        return visitor, generators, comprehension_scope
 
     def bind_comprehension_target(
         self,
@@ -15231,7 +15680,7 @@ class InferenceVisitor(ast.NodeVisitor):
             )
 
     def visit_DictComp(self, node: ast.DictComp):
-        visitor, generators = self.analyze_comprehension_generators(node)
+        visitor, generators, scope = self.analyze_comprehension_generators(node)
         contextual_type = contextual_collection_type(
             self.contextual_types.get(node),
             "dict",
@@ -15271,7 +15720,7 @@ class InferenceVisitor(ast.NodeVisitor):
             value=value,
             generators=generators,
         )
-        result.scope = visitor.scope
+        visitor.finish_comprehension(node, result, scope)
         set_analyzed_representation(
             result,
             compound_representation(
@@ -15570,6 +16019,7 @@ class CallGraphVisitor(ast.NodeVisitor):
     def __init__(self, func: Function, entry_point: Function):
         self.func = func
         self.entry_point = entry_point
+        self.caller = None
 
     def visit(self, node):
         # Conversions can occur on any expression, including a bare name or
@@ -15580,6 +16030,9 @@ class CallGraphVisitor(ast.NodeVisitor):
             self.retain_runtime_protocol(receiver_type, names)
         for source, target in getattr(node, "conversion_views", ()):
             self.retain_view_source(source, target)
+        if (isinstance(node, Call) and node.args and _ACTIVE_ENVIRONMENT.get().name == "js"
+                and getattr(node.func.obj, "inline_decorator", None)):
+            node.inline_argument_protocols = tuple(inline_argument_protocol(arg) for arg in node.args)
         return super().visit(node)
 
     @classmethod
@@ -15702,24 +16155,8 @@ class CallGraphVisitor(ast.NodeVisitor):
         self.enter_overrides(func, func.cls)
 
     def retain_receiver_declaration(self, func: Function, receiver):
-        value = analyzed_value_object(receiver)
-        if not isinstance(value, Instance):
-            return
-        declared = value.storage_declaration
-        if isinstance(declared, Instance):
-            declared = declared.cls
-        # A mutable field's refinement can outlive a mutation. Keep the stored
-        # receiver's member available, not only the selected subtype override.
-        for member in get_type_members(declared):
-            if (not isinstance(member, Class) or member is value.cls
-                    or member.container.scope.is_builtins
-                    or not is_subclass(func.cls, member)):
-                continue
-            inherited = member.find_attrs(func.name)
-            if func.is_property_setter and isinstance(inherited, Function):
-                inherited = inherited.property_setter
-            if isinstance(inherited, Function) and inherited is not func:
-                self.enter_virtual(inherited)
+        for inherited in receiver_declarations(func, analyzed_value_object(receiver)):
+            self.enter_virtual(inherited)
 
     def enter_virtual_reference(self, func: Function, receiver):
         self.retain_receiver_declaration(func, receiver)
@@ -16264,9 +16701,36 @@ class CallGraphVisitor(ast.NodeVisitor):
             self.enter_code_references(func, source)
             return
         if self.entry_point not in func.visited:
-            type(self)(func, self.entry_point).visit(func.node)
+            child = type(self)(func, self.entry_point)
+            child.caller = self
+            child.visit(func.node)
+
+    def check_host(self, node, name, required):
+        target = javascript_host()
+        if target is not None and required != target:
+            path = []
+            visitor = self
+            while visitor is not None:
+                current = visitor.func
+                path.append(f"{current.cls.name}.{current.name}" if current.cls else current.name)
+                if current is self.entry_point:
+                    break
+                visitor = visitor.caller
+            module = self.func.cls.container if self.func.cls else self.func.container
+            message = f"{name} requires the {required} host; this is a {target} build"
+            hint = f"Select a {target}-compatible implementation at the entry point."
+            if name == "input":
+                message = "input() requires a terminal; browser builds have no standard input"
+                hint = "Select a browser-compatible reader at the entry point."
+            module.context.error(
+                self.func.source_fragment, node, DiagnosticCode.UNSUPPORTED_SYNTAX, message,
+                help=f"Reached via {' -> '.join(reversed(path))} -> {name}. {hint}",
+            )
 
     def visit_FunctionDef(self, node: FunctionDef):
+        if self.func.host_references:
+            for host, (source, name) in self.func.host_references.items():
+                self.check_host(source, name, host)
         self.mark_visited(node.obj)
         for arg in (*node.args.posonlyargs, *node.args.args):
             self.visit(arg)
@@ -16391,6 +16855,8 @@ class CallGraphVisitor(ast.NodeVisitor):
             self.enter_virtual(method)
         for receiver_type, names in node.runtime_protocols:
             self.retain_runtime_protocol(receiver_type, names)
+        for cls, names in node.exact_protocols:
+            self.enter_runtime_protocol(cls, names)
         for method in node.generated_methods:
             self.enter(method)
         for method in node.generated_virtual_methods:
@@ -16515,6 +16981,8 @@ class CallGraphVisitor(ast.NodeVisitor):
                 node.obj.container,
                 Module,
             ):
+                if host := own_js_metadata(node.obj.py_obj, "host"):
+                    self.check_host(node, node.obj.name, host)
                 self.mark_visited(node.obj)
                 if node.obj.static_value is None:
                     self.enter_class(node.obj.cls)
@@ -17233,6 +17701,72 @@ class JavaScriptInferenceVisitor(InferenceVisitor):
 
     numeric_domains = frozenset({"portable", "wgsl", "javascript"})
 
+    def visit_contextual_lambda(self, node, parameter_types, parameter_representations=None):
+        if not node.args.defaults and not node.args.kwonlyargs:
+            return super().visit_contextual_lambda(node, parameter_types, parameter_representations)
+        # Defaults execute in the creating scope. Keep the source lambda
+        # intact: deferred-binding analysis identifies it by node identity.
+        args = copy(node.args)
+        args.defaults = [self.visit(default) for default in node.args.defaults]
+        args.kw_defaults = [self.visit(default) if default is not None else None
+                            for default in node.args.kw_defaults]
+        value = super().visit_contextual_lambda(node, parameter_types, parameter_representations)
+        value.args = args
+        value.obj.minimum_arguments = len(parameter_types) - len(args.defaults)
+        value.obj.required_keywords = tuple(
+            arg.arg for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True) if default is None
+        )
+        return value
+
+    def analyze_lambda_body(self, node):
+        for arg in node.args.kwonlyargs:
+            self.scope.add(BUILTINS.search("object")(arg.arg, self.scope, self.func))
+        return super().analyze_lambda_body(node)
+
+    def visit_Name(self, node):
+        value = super().visit_Name(node)
+        if not isinstance(value.obj, Instance):
+            return value
+        owner = value.obj.storage_declaration.forward_scope
+        if owner is None or not isinstance(node.ctx, ast.Load):
+            return value
+        # Eager nested comprehensions run in the same Python frame. A
+        # lambda or nested generator instead reads the target as a free cell.
+        scope = self.scope
+        captured = False
+        while scope is not owner:
+            if isinstance(scope, LambdaScope) or (
+                isinstance(scope, ComprehensionScope) and isinstance(scope.expression, ast.GeneratorExp)
+            ):
+                captured = True
+                break
+            scope = scope.parent
+        check = resolve_imported(python_builtins.read_comprehension_target, self.module)
+        return CheckedTarget(value, Name(check, runtime_dependency=check), captured)
+
+    def dispatch_dunder_call(self, builtin, method_name, args, keywords):
+        result = super().dispatch_dunder_call(builtin, method_name, args, keywords)
+        if method_name == "__repr__":
+            protocols, _ = javascript_format_protocols(self, result, args, ("__repr__",))
+            # Dunder lowering can move the operand to the method receiver.
+            result.runtime_protocols = (*result.runtime_protocols, *protocols)
+        return result
+
+    def function_reference(self, function, node, *, variants=()):
+        # A callback or a union call can observe a void result through
+        # a wider signature. The first declaration need not be the callee.
+        if variants or node is not self.direct_call_target:
+            for target in variants or (function,):
+                target.javascript_value_reference = True
+        # Inlining can erase the original target. Diagnose only when a call
+        # or protocol reaches the enclosing function from this entry point.
+        if host := own_js_metadata(function.py_func, "host"):
+            if self.func.host_references is None:
+                self.func.host_references = {}
+            name = "input" if function.py_func is python_builtins._input else function.name
+            self.func.host_references.setdefault(host, (node, name))
+        return super().function_reference(function, node)
+
     def analyze_binary_operation(self, node, left, right):
         if not getattr(node, "augmented", False):
             return super().analyze_binary_operation(node, left, right)
@@ -17259,11 +17793,23 @@ class JavaScriptInferenceVisitor(InferenceVisitor):
         return result
 
 
+def finalize_javascript_analysis(root):
+    # Decorated helpers are analyzed eagerly, but only a reachable reader
+    # needs the terminal host. A retained formatter can be its sole caller.
+    host = node_console.get()
+    if host is not None and any(
+        isinstance(obj, Function) and obj.py_func is read_utf8_line and root in obj.visited
+        for obj in root.compilation_objects
+    ):
+        host.terminal_input = True
+
+
 JS_ENVIRONMENT = AnalysisEnvironment(
     "js",
     JS_BUILTINS,
     PYJS_LIBRARY_MAPPINGS,
     JavaScriptInferenceVisitor,
+    analysis_finalizer=finalize_javascript_analysis,
 )
 _ACTIVE_ENVIRONMENT = ContextVar(
     "pyjs_analysis_environment",

@@ -165,6 +165,7 @@ def test_watched_query_emits_reached_generic_specialization():
                         var $assignment2 = this;
                         $assignment2._generation = $assignment2._generation + 1;
                         this.stale = true;
+                        return null;
                     }
 
                     set_args(...args) {
@@ -277,6 +278,7 @@ def test_live_session_emits_topic_routing_and_transport_fallback():
                         var $assignment2 = this;
                         $assignment2._generation = $assignment2._generation + 1;
                         this.stale = true;
+                        return null;
                     }
 
                     on_update(callback) {
@@ -291,10 +293,12 @@ def test_live_session_emits_topic_routing_and_transport_fallback():
                             }
                         } catch (_error) {
                         }
+                        return null;
                     }
 
                     _refresh_live() {
                         this._refresh_current.bind(this)().catch(() => {});
+                        return null;
                     }
 
                     _live_request(identifier, session_path) {
@@ -509,7 +513,7 @@ def test_live_session_emits_topic_routing_and_transport_fallback():
                                     if (this.transport === 'stopped') {
                                         this._open_source('');
                                     }
-                                    return;
+                                    return null;
                                 }
                                 var request = ({queries: queries, subscription: this._subscription});
                                 try {
@@ -519,14 +523,14 @@ def test_live_session_emits_topic_routing_and_transport_fallback():
                                     }
                                     var message = JSON.parse(response.body);
                                     if (this._closed) {
-                                        return;
+                                        return null;
                                     }
                                     var subscription = message['subscription'];
                                 } catch (_error) {
                                     if (!this._closed && this.transport === 'stopped') {
                                         this._open_source('');
                                     }
-                                    return;
+                                    return null;
                                 }
                                 if (version != this._subscription_version) {
                                     continue
@@ -541,22 +545,24 @@ def test_live_session_emits_topic_routing_and_transport_fallback():
                                 if (this.transport === 'stopped') {
                                     this._open_source(subscription);
                                 }
-                                return;
+                                return null;
                             }
                         } finally {
                             this._subscription_syncing = false;
                         }
+                        return null;
                     }
 
                     _receive_event(event) {
                         if (!((event instanceof MessageEvent))) {
-                            return;
+                            return null;
                         }
                         var data = event.data;
                         if (!((typeof data === 'string'))) {
-                            return;
+                            return null;
                         }
                         this._receive(JSON.parse(data));
+                        return null;
                     }
 
                     _receive(message) {
@@ -630,6 +636,7 @@ def test_live_session_emits_topic_routing_and_transport_fallback():
                         } finally {
                             this._result_refreshing = false;
                         }
+                        return null;
                     }
 
                     _watch(identifier) {
@@ -679,7 +686,7 @@ def test_live_session_emits_topic_routing_and_transport_fallback():
 
                     async _sse_failed(event) {
                         if (this.transport !== 'sse') {
-                            return;
+                            return null;
                         }
                         if (this._source != null) {
                             this._source.close();
@@ -687,6 +694,7 @@ def test_live_session_emits_topic_routing_and_transport_fallback():
                         }
                         this.transport = 'poll';
                         await this._poll();
+                        return null;
                     }
 
                     async _poll() {
@@ -756,6 +764,7 @@ def test_live_session_emits_topic_routing_and_transport_fallback():
                 }
 
                 export function updated(value) {
+                    return null;
                 }
 
                 export async function main() {

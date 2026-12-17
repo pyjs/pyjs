@@ -985,7 +985,7 @@ def test_optional_truth_tests_use_runtime_dispatch_and_narrow_the_value():
         }
 
         export function main() {
-            console.log(choose(new Choice(true)), expression(null));
+            console.log([choose(new Choice(true)), expression(null)].join(' '));
         }
         """,
     )
@@ -1541,6 +1541,7 @@ def test_optional_identity_check_in_condition():
             if (found) {
                 return new Label();
             }
+            return null;
         }
 
         export function main() {
@@ -1707,6 +1708,8 @@ def test_optional_values_narrow_after_break_and_continue_guards():
             print(collect([True, False], False))
         """,
         """
+        import { print_value as $print_value } from './pyjs.python.js';
+
         export class Item {
 
             constructor(label) {
@@ -1734,7 +1737,7 @@ def test_optional_values_narrow_after_break_and_continue_guards():
         }
 
         export function main() {
-            console.log(collect([true, false], false));
+            console.log($print_value(collect([true, false], false)));
         }
         """,
     )

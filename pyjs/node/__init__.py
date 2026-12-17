@@ -2,6 +2,7 @@
 from collections.abc import Awaitable, Callable
 
 from pyjs import js
+from pyjs.decorators import configure_js
 from pyjs.javascript import Promise, Uint8Array
 
 
@@ -265,3 +266,20 @@ def set_interval(callback: Callable[[], None], milliseconds: int) -> Timer: ...
 
 @js.inline("{task}.catch({callback})")
 def catch_task(task: object, callback: Callable[[Exception], None]) -> None: ...
+
+
+# Timers, promises and Date are also available in browser bundles.
+for _operation in (
+    join, resolve, relative, dirname, basename, is_absolute, separator, file_url,
+    home_directory, temp_directory, cwd, arguments, platform, process_id,
+    executable, environment, set_environment, remove_environment, realpath_sync,
+    read_text_sync, write_text_sync, append_text_sync, mkdir_sync, rename_sync,
+    unlink_sync, open_exclusive, write_descriptor, close_descriptor, stat_sync,
+    exists, realpath, read_text, write_text, stat, readdir, mkdtemp, mkdir,
+    symlink, remove_tree, sha256, decode_base64, encode_base64, byte_length,
+    kill, write_stdout, set_exit_code, bundle_directory, execute, spawn,
+    send_stdin, on_stderr, on_stdout_size, on_error, on_close, wait_closed,
+    read_lines, read_stdin_lines, on_signal, read_stdin,
+):
+    configure_js(_operation, host="node")
+del _operation

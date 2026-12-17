@@ -17,6 +17,7 @@ from pyjs.analysis.analyzer import (
     analyzed_value_type,
     callable_value_type,
 )
+from pyjs.analysis.entry import prepare_entry
 from pyjs.analysis.ir import (
     Block,
     BlockArgument,
@@ -123,6 +124,7 @@ from . import (
 from .analysis import NATIVE_ENVIRONMENT, NativeLibraryMappings
 from .bindings import local_storage_binding
 from .errors import LLVMUnsupported
+from .random import word_runtime
 from .runtime import dom as runtime_dom
 from .runtime import memory as runtime_memory
 from .runtime import numeric as runtime_numeric
@@ -502,6 +504,11 @@ class FunctionEmitter:
             "",
         ]
         type_insertion = len(output)
+        native_modules = {fn.py_func.__module__ for fn in self.module.native_functions}
+        if "pyjs.native.console" in native_modules:
+            output.append("declare i32 @getchar()")
+        if "pyjs.native.random" in native_modules:
+            output.extend(word_runtime())
         if self.module.uses_exceptions:
             output.extend([
                 "%pyjs.string = type { i64, ptr }",
@@ -7298,7 +7305,7 @@ class FunctionEmitter:
 
     def main_wrapper(self, entry_point: Function) -> list[str]:
         if calls.parameters(entry_point):
-            raise LLVMUnsupported("the LLVM executable entry point cannot take arguments",
+            raise LLVMUnsupported(f"the LLVM executable entry point {entry_point.name!r} cannot take arguments",
                                   entry_point.original_node)
         return_type = self.value_type(entry_point.return_type)
         return_storage_type = self.result_storage_type(
@@ -7309,7 +7316,7 @@ class FunctionEmitter:
         returns_none = return_storage_type == "void"
         if return_type != "i64" and not returns_string and not returns_none:
             raise LLVMUnsupported(
-                "the LLVM executable entry point must return int, str or None"
+                f"the LLVM executable entry point {entry_point.name!r} must return int, str or None"
             )
         result = []
         if returns_string and not self.module.uses_native and not self.module.uses_exceptions and not self.module.uses_print:
@@ -7826,6 +7833,8 @@ def transpile_llvm_module(
     resolver is scoped to this analysis and emission, never installed globally.
     """
     source = textwrap.dedent(source)
+    if target == "executable" and wrap is not True:
+        source, entry_point = prepare_entry(source, filename, entry_point, allow_script=wrap is None)
     environment = (NATIVE_ENVIRONMENT if library_mappings is None else
                    replace(NATIVE_ENVIRONMENT, library_mappings=library_mappings))
     with analyze_source(

@@ -224,6 +224,26 @@ def test_declaration_function_namespace_resolves_static_members():
     ''')
 
 
+def test_inline_closure_expands_starred_arguments_at_call_time():
+    assert_semantics('''
+        from collections.abc import Callable
+        from pyjs import js
+
+        @js.inline("() => [{_args_joined}].join(',')")
+        def joiner(*words: str) -> Callable[[], str]:
+            return lambda: ",".join(words)
+
+        @js
+        def main():
+            words = ["a", "b"]
+            read = joiner(*words, "c")
+            words.clear()
+            print(read())
+
+        main()
+    ''')
+
+
 def test_shared_callable_inputs():
     from tests.backend_semantics import CALLABLE_INPUT_CONTRACT
     assert_semantics(CALLABLE_INPUT_CONTRACT.print_source + "\nmain()\n")
@@ -963,6 +983,243 @@ def test_immediately_invoked_lambdas_match_python():
     )
 
 
+def test_lambda_defaults_capture_once_in_argument_order_in_the_enclosing_scope():
+    assert_semantics('''
+        from pyjs import js
+        @js
+        def mark(events: list[int], value: int) -> int:
+            events.append(value)
+            return value
+        events: list[int] = []
+        x = 1
+        read = lambda x=mark(events, x), y=mark(events, 2): [x, y]
+        x = 3
+        print(events)
+        print(read(), read(4), read(5, 6), read(), events)
+        saved = lambda items=[x]: items
+        print(saved() is saved())
+    ''')
+
+
+def test_lambda_defaults_distinguish_omission_from_supplied_none():
+    assert_semantics('''
+        from collections.abc import Callable
+        from pyjs import js
+
+        @js
+        def nothing() -> None:
+            print("ran")
+
+        @js
+        def bare() -> None:
+            return
+
+        @js
+        def use(read: Callable[[object], object]) -> object:
+            return read(nothing())
+
+        read = lambda value="default": value
+        print(read(), read(print("ran")), read(None), read(bare()))
+        print(use(lambda value="default": value))
+        pair = lambda first, /, second=2, third=3, *, last=4: [first, second, third, last]
+        value = nothing()
+        print(read(value) is None, read(value) == None, read(value) is value)
+        print(read(value) == value, value == read(value), read(None) == value)
+        print([read(value)] == [value], read(value) in [value], value in [read(value)])
+        same = lambda x, *, flag=True: x == value
+        captured = lambda *, x=value: x
+        print(same(value), captured() == value, captured() == None)
+        print(pair(1), pair(1, value), pair(1, *[value, None]))
+    ''')
+
+
+def test_none_results_survive_wider_return_types_and_await():
+    assert_semantics('''
+        import asyncio
+        from collections.abc import Callable
+        from pyjs import js
+
+        @js
+        def lookup(found: bool) -> str | None:
+            if found:
+                return "found"
+
+        @js
+        def stop() -> object:
+            return
+
+        @js
+        def action() -> None:
+            print("action")
+
+        @js
+        def invoke(cb: Callable[[], object]) -> object:
+            return cb()
+
+        @js
+        async def finish() -> None:
+            print("finish")
+
+        @js
+        async def main() -> None:
+            read = lambda value="default": value
+            print(lookup(False), read(lookup(True)), read(lookup(False)) == None)
+            print(read(stop()) == None, invoke(action) == None)
+            print(read(await finish()) == None, read())
+
+        asyncio.run(main())
+    ''')
+
+
+def test_none_results_from_properties_and_bound_callbacks_keep_python_equality():
+    assert_semantics('''
+        from pyjs import js
+
+        @js
+        class Base:
+            def show(self, value: int) -> None:
+                print("base")
+
+            @property
+            def current(self) -> None:
+                print("property")
+
+        @js
+        class Child(Base):
+            def show(self, value: int) -> None:
+                print("child", value)
+
+        @js
+        def check(item: Base) -> None:
+            recorded = list(map(item.show, [1, 2]))
+            print(recorded == [None, None], item.current == None)
+
+        check(Child())
+    ''')
+
+
+def test_none_result_through_wider_method_and_union_callback():
+    assert_semantics('''
+        from collections.abc import Callable
+        from pyjs import js
+
+        @js
+        class Base:
+            def read(self) -> str | None:
+                return "text"
+
+        @js
+        class Empty(Base):
+            def read(self) -> None:
+                print("empty")
+
+        @js
+        class Other:
+            def read(self) -> None:
+                print("other")
+
+        @js
+        def invoke(cb: Callable[[], object]) -> object:
+            return cb()
+
+        @js
+        def check(item: Base, source: Base | Other) -> None:
+            print(item.read() == None, invoke(source.read) == None)
+
+        check(Empty(), Other())
+        check(Base(), Base())
+    ''')
+
+
+def test_lambda_defaults_check_dynamic_argument_counts_before_the_body():
+    assert_semantics('''
+        from collections.abc import Callable
+        from pyjs import js
+
+        @js
+        def invoke(cb: Callable[..., object]) -> object:
+            return cb()
+
+        try:
+            invoke(lambda a, b=2: print("missing positional"))
+        except TypeError:
+            print("too few")
+        try:
+            invoke(lambda *, x=print("created"), y: print("missing keyword"))
+        except TypeError:
+            print("required")
+        read = lambda a=1, *, b=2: [a, b]
+        try:
+            print(read(*[1, 2]))
+        except TypeError:
+            print("too many")
+        print(read(*[]), read(*[3]))
+        shadow = lambda TypeError=0: TypeError
+        try:
+            print(shadow(*[1, 2]))
+        except TypeError:
+            print("caught")
+        try:
+            invoke(lambda x, *, TypeError=1: print("body"))
+        except TypeError:
+            print("missing")
+    ''')
+
+
+def test_lambda_default_can_capture_and_shadow_the_method_receiver():
+    assert_semantics('''
+        from pyjs import js
+        @js
+        class Item:
+            def __init__(self, value: int):
+                self.value = value
+            def run(self) -> None:
+                read = lambda self=self.value: lambda: self
+                self.value = 2
+                print(read()(), read(3)(), self.value)
+        Item(1).run()
+    ''')
+
+
+def test_lambda_default_failure_skips_later_defaults_and_callback_creation():
+    assert_semantics('''
+        from pyjs import js
+        @js
+        def mark(n: int) -> int:
+            print(n)
+            if n == 2:
+                raise ValueError("stop")
+            return n
+        try:
+            read = lambda a=mark(1), b=mark(2), *, c=mark(3): c
+            print("created")
+        except ValueError:
+            print("failed")
+    ''')
+
+
+def test_lambda_defaults_run_in_the_async_caller():
+    assert_semantics('''
+        import asyncio
+        from pyjs import js
+
+        @js
+        async def get(n: int) -> int:
+            print(n)
+            return n
+
+        @js
+        async def main():
+            value = "outer"
+            read = lambda value=(0 < await get(1) < 2), *, other=value: [value, other]
+            value = "new"
+            print("created")
+            print(read(), read(False))
+
+        asyncio.run(main())
+    ''')
+
+
 def test_string_title_matches_python_word_boundaries():
     assert_semantics(
         """\
@@ -1486,6 +1743,47 @@ def test_optional_values_narrow_after_loop_control_guards():
         print(len(stopped), stopped[0])
         """
     )
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_reordered_keywords_evaluate_once_before_binding(asynchronous):
+    prefix, wait = ("async ", "await ") if asynchronous else ("", "")
+    assert_semantics(f"""
+        import asyncio
+        from random import randint
+        from pyjs import js
+
+        @js
+        {prefix}def take(n: int) -> int:
+            print(n)
+            if n < 0:
+                raise ValueError("stop")
+            return n
+
+        @js
+        class Pair:
+            def __init__(self, a: int, b: int):
+                self.value = a * 10 + b
+
+            def add(self, x: int, y: int, z: int = 1) -> int:
+                return self.value + x * 100 + y * 10 + z
+
+        @js
+        def receiver(pair: Pair) -> Pair:
+            print("receiver")
+            return pair
+
+        {prefix}def main() -> None:
+            pair = Pair(b={wait}take(2), a={wait}take(1))
+            print(receiver(pair).add({wait}take(3), z={wait}take(5), y={wait}take(4)))
+            print(randint(b={wait}take(7), a={wait}take(6) + 1))
+            try:
+                randint(b={wait}take(-1), a={wait}take(8))
+            except ValueError:
+                print("stopped")
+
+        {"asyncio.run(main())" if asynchronous else "main()"}
+    """)
 
 
 def test_keyword_call_shapes_match_python_semantics():

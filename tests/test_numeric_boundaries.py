@@ -2232,7 +2232,7 @@ def test_lowered_dunder_converts_int64_in_the_analyzed_call():
 
         export function main() {
             var box = new Box();
-            return box.__add__(Number(BigInt.asIntN(64,BigInt('2'))));
+            return box.__add__(Number(2n));
         }
         """,
     )
@@ -3380,14 +3380,14 @@ def test_boolean_tuple_repetition_preserves_exact_shapes():
         """,
         """
         def main() -> int:
-            true_values: tuple[int] = (1,).[tuple__int]__mul__!(True)
-            false_values: tuple__ = (1,).[tuple__int]__mul__!(False)
+            true_values: tuple[int] = (1,).[tuple__int]__mul__!(bool_to_int(True))
+            false_values: tuple__ = (1,).[tuple__int]__mul__!(bool_to_int(False))
             return true_values.[tuple__int]__len__!().[int]__add__!(false_values.[tuple__]__len__!())
         """,
         """
         export function main() {
-            var true_values = ((values,times)=>{const result=[];for(let index=0;index<times;index++)result.push(...values);return result;})([1],true);
-            var false_values = ((values,times)=>{const result=[];for(let index=0;index<times;index++)result.push(...values);return result;})([1],false);
+            var true_values = ((values,times)=>{const result=[];for(let index=0;index<times;index++)result.push(...values);return result;})([1],Number(true));
+            var false_values = ((values,times)=>{const result=[];for(let index=0;index<times;index++)result.push(...values);return result;})([1],Number(false));
             return true_values.length + false_values.length;
         }
         """,

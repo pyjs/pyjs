@@ -24,6 +24,7 @@ from pyjs.tooling.npm import collect_npm_imports, module_npm_imports
 from pyjs.web.dom import Element as DOMElement
 from pyjs.web.domx import CustomElement, ProxyElement
 
+from .console import javascript_host
 from .sourcemap import (
     GeneratedScope,
     SourceMap,
@@ -751,6 +752,12 @@ def _write_bundle(
         if module_javascript
     )
     if npm_imports:
+        if javascript_host() == "node":
+            packages = ", ".join(dict.fromkeys(value.package.name for value in npm_imports))
+            raise ValueError(
+                f"Node does not support managed browser npm imports: {packages}. "
+                "Select a Node-compatible implementation at the entry point."
+            )
         names = ", ".join(value.alias for value in npm_imports)
         w(f"import {{ {names} }} from './pyjs-vendor.js';\n")
 
@@ -942,6 +949,7 @@ class Transpiler(_Unparser):
         self.exception_stack = []
         self.loop_else_stack = []
         self.direct_call_target = None
+        self.discarded_expression = None
         self.comparison_bindings = {}
         self.awaited_comparisons = {}
         self.inline_bindings = {}
@@ -1259,9 +1267,17 @@ class Transpiler(_Unparser):
             else:
                 self.traverse(node.bases[0])
         with self.block():
+            preserve_name = class_name != node.name
             for member in node.body:
                 if self.include_object(member.obj):
+                    # Static members called name replace JS Function.name.
+                    if member.obj.name == "name" and (
+                        isinstance(member, ast.AnnAssign) or getattr(member.obj, "is_static", False)
+                    ):
+                        preserve_name = True
                     self.traverse(member)
+            if preserve_name:
+                self.fill(f"static get $pyjsName() {{ return {node.name!r}; }}")
             init = node.obj.init
             explicit_hydrate = node.obj.find_attrs(
                 "_hydrate",
@@ -1364,6 +1380,13 @@ class Transpiler(_Unparser):
     def visit_StaticCast(self, node):
         self.traverse(node.value)
 
+    def visit_CheckedTarget(self, node):
+        name = node.value.id
+        self.traverse(node.helper)
+        self.write("(")
+        self.traverse(node.value)
+        self.write(f", $missing${name}, {name!r}, {'true' if node.captured else 'false'})")
+
     def visit_CheckedReceiver(self, node):
         self.traverse(node.helper)
         self.write("(")
@@ -1379,16 +1402,24 @@ class Transpiler(_Unparser):
         self.traverse(node.value)
         self.write(")")
 
-    def _function_helper(self, node, is_async):
-        self.maybe_newline()
-        func = node.obj
-        assert not (func.is_generator and is_async)
-        is_custom_element_init = (
+    @staticmethod
+    def is_custom_element_init(func):
+        return (
             func.name == "__init__"
             and func.is_method
             and issubclass(func.cls.py_obj, (CustomElement, ProxyElement))
             and func.cls.py_obj != CustomElement
         )
+
+    def _function_helper(self, node, is_async):
+        self.maybe_newline()
+        func = node.obj
+        assert not (func.is_generator and is_async)
+        guard_repr = (func.name == "__repr__" and func.has_synthetic_source
+                      and func.cls is not None and func.cls.is_dataclass)
+        if guard_repr:
+            self.fill("static #reprActive = new globalThis.WeakSet();")
+        is_custom_element_init = self.is_custom_element_init(func)
         if is_custom_element_init:
             if is_async:
                 raise NotImplementedError("custom element initialization cannot be async")
@@ -1438,15 +1469,39 @@ class Transpiler(_Unparser):
                 for line in func_lines:
                     if line:
                         self.fill(line)
+            elif guard_repr:
+                # A field may re-enter this generated method through a new
+                # repr_value call, outside the enclosing container's stack.
+                self.fill(f"const $active = {javascript_identifier(func.cls.name)}.#reprActive;")
+                self.fill("if ($active.has(this)) return '...';")
+                self.fill("$active.add(this);")
+                self.fill("try")
+                with self.block():
+                    self.traverse(node.body)
+                self.write(" finally")
+                with self.block():
+                    self.fill("$active.delete(this);")
             else:
                 self.declare_expression_locals(node.body)
                 if node.args.kwarg is not None:
                     name = javascript_identifier(node.args.kwarg.arg)
                     rest_name = f"${name}"
                     self.fill(f"var {name} = new Map(Object.entries({rest_name}));")
-                self.traverse(node.body)
-                if is_custom_element_init:
-                    self.fill("return this;")
+                if self.needs_init_result_check(func):
+                    # Python checks the result outside __init__'s handlers,
+                    # after any finally or context manager has finished.
+                    self.fill("if ((() =>")
+                    with self.block():
+                        self.traverse(node.body)
+                    self.write(")() != null)")
+                    with self.block():
+                        self.fill("throw new globalThis.TypeError('__init__() should return None');")
+                    if is_custom_element_init:
+                        self.fill("return this;")
+                else:
+                    self.traverse(node.body)
+                    if (is_custom_element_init or self.needs_implicit_none(func)) and body_can_fall_through(node.body):
+                        self.fill("return this;" if is_custom_element_init else "return null;")
         self.record_function_scope(func, node, generated_start)
         if is_custom_element_init and issubclass(func.cls.py_obj, CustomElement):
             self.generate_bind_method(func)
@@ -1472,7 +1527,10 @@ class Transpiler(_Unparser):
                     and self.capture_inline_operands(node))
 
         def walk(node, bindings):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            if isinstance(node, ast.Lambda):
+                walk(node.args, bindings)
+                return
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 return
             if suspends and isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
                 # Only the outer iterable runs in this activation. The map,
@@ -1661,9 +1719,49 @@ class Transpiler(_Unparser):
         previous = self.direct_call_target
         self.direct_call_target = node.func
         try:
-            self.visit_call(node)
+            with self.call_result(node):
+                self.visit_call(node)
         finally:
             self.direct_call_target = previous
+
+    def call_result(self, node):
+        # Builtin collection templates already discard the JS mutation result.
+        # Other void calls can produce undefined. Materialize None before reuse.
+        needs_none = (
+            node is not self.discarded_expression
+            and is_builtin_class(node.obj, "NoneType")
+            and not (isinstance(node, Call) and is_builtin_method(node.func.obj)
+                     and node.func.obj.inline_decorator)
+        )
+        return self.delimit_if("(", ", null)", needs_none)
+
+    @staticmethod
+    def needs_init_result_check(func):
+        return func.is_method and func.name == "__init__" and not is_builtin_class(func.return_type, "NoneType")
+
+    @staticmethod
+    def needs_implicit_none(func):
+        if func.name == "__init__" or func.is_generator or func.is_property_setter:
+            return False
+        if is_builtin_class(func.return_type, "NoneType"):
+            # Protocol entry and property reads bypass explicit call emission.
+            if func.is_property or func.name == "__enter__" or func.javascript_value_reference:
+                return True
+            # A bound callback can dispatch through an inherited declaration.
+            parent = func.cls.super if func.cls is not None else None
+            while parent is not None:
+                method = parent.find_attrs(func.name, search_bases=False)
+                if isinstance(method, Function) and (
+                    method.javascript_value_reference
+                    or (method.return_type is not None and not is_builtin_class(method.return_type, "NoneType"))
+                ):
+                    return True
+                parent = parent.super
+            return False
+        return any(
+            is_builtin_class(member, "NoneType") or is_builtin_class(member, "object")
+            for member in get_type_members(func.return_type)
+        )
 
     def literal_string_membership(self, node: Call) -> bool:
         if not (
@@ -1842,19 +1940,11 @@ class Transpiler(_Unparser):
 
         if (getattr(node, "reverse", False) and isinstance(call_target, Function)
                 and isinstance(node.func, (Name, Attribute))):
-            # Forwarded methods and generic iterable membership carry the
-            # receiver in args[0]; ordinary methods keep it in the Attribute.
             helper_call = isinstance(node.func, Name)
             forwarded = getattr(node, "forwarded_func", None)
             static_helper = (helper_call and isinstance(forwarded, Attribute)
                              and forwarded.obj.is_staticmethod)
-            if static_helper:
-                # A static protocol receives only the needle, but evaluating
-                # its container still belongs to the source comparison.
-                sources = (node.args[0], forwarded.value)
-            else:
-                sources = ((node.args[1], node.args[0]) if helper_call
-                           else (node.args[0], node.func.value))
+            sources = node.reversed_operands()
             # A constant left operand cannot observe right-operand effects.
             # Attributes are not generally pure: they may invoke getters.
             # Static forwarding additionally needs the otherwise omitted
@@ -1914,11 +2004,7 @@ class Transpiler(_Unparser):
         if (numeric_cast := getattr(node, "numeric_cast", None)) is not None:
             argument = node.args[0]
             source_format = analyzed_numeric_format(argument)
-            source_is_bigint = (
-                source_format is not None
-                and source_format.kind == "integer"
-                and source_format.bits == 64
-            )
+            source_is_bigint = is_int64_format(source_format)
             if numeric_cast.kind == "float":
                 if numeric_cast.bits == 32:
                     self.write("Math.fround(")
@@ -1935,15 +2021,18 @@ class Transpiler(_Unparser):
                 return
             literal = integer_literal(getattr(argument, "python_node", argument))
             if numeric_cast.bits == 64:
-                if literal is not None:
-                    self.write(f"BigInt.asIntN(64,BigInt('{literal}'))")
+                if isinstance(argument, Constant) and type(argument.value) is int:
+                    number = wrapped_integer_value(argument.value, numeric_cast)
+                    self.write(f"({number}n)" if number < 0 else f"{number}n")
                     return
-                self.write(
-                    "BigInt.asIntN(64,((value)=>typeof value==='bigint'?"
-                    "value:BigInt(Math.trunc(value)))("
-                )
+                method = "asIntN" if numeric_cast.signed else "asUintN"
+                self.write(f"BigInt.{method}(64,")
+                if not source_is_bigint:
+                    self.write("BigInt(")
                 self.visit_call_arg(argument)
-                self.write("))")
+                if not source_is_bigint:
+                    self.write(")")
+                self.write(")")
                 return
             if literal is not None and abs(literal) > 2**53 - 1:
                 method = "asIntN" if numeric_cast.signed else "asUintN"
@@ -2053,20 +2142,28 @@ class Transpiler(_Unparser):
                 self_ = operand(self.isolated_visit(node.func.value, self_precedence), "receiver")
             elif isinstance(node.func.obj, Class):
                 self_ = node.func.obj._self
+            protocols = getattr(node, "inline_argument_protocols", ())
             arguments = []
             snapshot = None
-            for arg in node.args:
-                if not capture or not isinstance(arg, ast.Starred):
+            starred_sources = {}
+            for i, arg in enumerate(node.args):
+                if not isinstance(arg, ast.Starred):
                     arguments.append(operand(self.isolated_call_arg(arg, argument_precedence)))
+                elif not capture:
+                    source = self.isolated_call_arg(arg, argument_precedence)
+                    starred_sources[i] = f"[{source}]"
+                    arguments.append(source)
                 elif node.keywords and deferred_star(node):
                     name = operand(self.isolated_call_arg(arg.value))
                     adapter = self.iterable_adapter_type(arg.value)
                     iterable = iterable_source(name, adapter) if adapter else name
                     snapshot = f"{name} = [...{iterable}]"
+                    starred_sources[i] = name
                     arguments.append("..." + name)
                 else:
                     source = self.isolated_call_arg(arg, argument_precedence)
-                    arguments.append("..." + operand(f"[{source}]"))
+                    starred_sources[i] = operand(f"[{source}]")
+                    arguments.append("..." + starred_sources[i])
             src = decorator_func.rewrite_call(
                 arguments,
                 [
@@ -2093,21 +2190,14 @@ class Transpiler(_Unparser):
                     analyzed_representation(arg) for arg in node.args
                 ],
                 arg_item_representations=[
-                    (
-                        protocol.item_representation
-                        if (protocol := analyzed_iterable_protocol(arg)) is not None
-                        else None
-                    )
-                    for arg in node.args
+                    protocol.item_representation if protocol is not None else None
+                    for protocol in protocols
                 ],
                 arg_item_formats=[
-                    (
-                        protocol.item_numeric_formats
-                        if (protocol := analyzed_iterable_protocol(arg)) is not None
-                        else frozenset()
-                    )
-                    for arg in node.args
+                    protocol.item_numeric_formats if protocol is not None else frozenset()
+                    for protocol in protocols
                 ],
+                starred_sources=starred_sources,
             )
             if src is NotImplemented:
                 self.fail(
@@ -2236,19 +2326,28 @@ class Transpiler(_Unparser):
             called_function = called_function.find("__init__")
         native_iterable_parameters = self.native_iterable_parameters(called_function)
         needs_empty_options = False
+        reordered = None
         if not is_builtin and isinstance(called_function, Function):
             required_count = len(called_function.params) - len(called_function.defaults)
             if len(args) < required_count:
                 keyword_values = {keyword.arg: keyword.value for keyword in keywords}
-                lowered_names = set()
-                for param in called_function.params[len(args) : required_count]:
+                lowered_names = {}
+                for index, param in enumerate(called_function.params[len(args) : required_count], len(args)):
                     if param.arg not in keyword_values:
                         break
-                    args.append(keyword_values[param.arg])
-                    lowered_names.add(param.arg)
-                keywords = [
+                    lowered_names[param.arg] = index
+                remaining = [
                     keyword for keyword in keywords if keyword.arg not in lowered_names
                 ]
+                layout = [*lowered_names, *(keyword.arg for keyword in remaining)]
+                if layout != list(keyword_values) and not all(
+                    isinstance(value, ast.Constant) for value in keyword_values.values()
+                ):
+                    reordered = lowered_names, remaining
+                    keywords = []
+                else:
+                    args.extend(keyword_values[name] for name in lowered_names)
+                    keywords = remaining
 
             lowered_default_args = False
             if called_function.defaults:
@@ -2294,6 +2393,11 @@ class Transpiler(_Unparser):
                 else:
                     self.visit_call_arg(e)
                 first = False
+            if reordered is not None:
+                if not first:
+                    self.write(", ")
+                self.emit_reordered_keywords(node, *reordered, native_iterable_parameters)
+                return
             if keywords or needs_empty_options:
                 if not first:
                     self.write(", ")
@@ -2324,6 +2428,24 @@ class Transpiler(_Unparser):
         # functions must retain the source for repeated iteration/identity.
         return {index for index, param in enumerate(function.params)
                 if abstract_iterable(param.annotation.obj)}
+
+    def emit_reordered_keywords(self, node, required, options, iterable_parameters):
+        # Only shuffle evaluated values. Keeping the expressions outside the
+        # adapter preserves caller awaits, exceptions and receiver binding.
+        names = {kw.arg: f"${i}" for i, kw in enumerate(node.keywords)}
+        slots = [names[name] for name in required]
+        if options:
+            fields = ", ".join(f"[{kw.arg!r}]: {names[kw.arg]}" for kw in options)
+            slots.append("{" + fields + "}")
+        self.write(f"...(({', '.join(names.values())}) => [{', '.join(slots)}])(")
+        for i, kw in enumerate(node.keywords):
+            if i:
+                self.write(", ")
+            if required.get(kw.arg) in iterable_parameters:
+                self.traverse_iterable(kw.value, allow_none=True)
+            else:
+                self.visit_call_arg(kw.value)
+        self.write(")")
 
     def visit_native_starred_args(self, args, iterable_parameters):
         # Syntactic argument indices are not parameter indices after * expansion.
@@ -2714,17 +2836,68 @@ class Transpiler(_Unparser):
         self.visit_call_arg(node.value)
 
     def visit_Lambda(self, node):
+        args = node.args
+        if not args.defaults and not args.kwonlyargs:
+            with self.require_parens(_Precedence.TEST, node):
+                with self.delimit("(", ")"):
+                    self.traverse(args)
+                self.write(" => ")
+                self.set_precedence(_Precedence.TEST, node.body)
+                self.traverse(node.body)
+            return
+
+        defaults = [*args.defaults, *(value for value in args.kw_defaults if value is not None)]
+        # The outer arrow captures each default once, including mutable
+        # objects. Keep their evaluation (and any await) in the caller.
+        names = [self.temporary_name("default") for _ in defaults]
         with self.require_parens(_Precedence.TEST, node):
-            with self.delimit("(", ")"):
-                self.traverse(node.args)
-            self.write(" => ")
-            self.set_precedence(_Precedence.TEST, node.body)
-            self.traverse(node.body)
+            if names:
+                self.write("((", ", ".join(names), ") => ")
+            self.write("(...$args) =>")
+            with self.block():
+                if node.obj.required_keywords:
+                    # Callable[..., T] can erase the static arity check.
+                    self.fill("throw new globalThis.TypeError('Missing required keyword-only argument');")
+                else:
+                    self.bind_lambda_arguments(args, names)
+                    self.fill("return ")
+                    self.set_precedence(_Precedence.TEST, node.body)
+                    self.traverse(node.body)
+                    self.write(";")
+            if names:
+                self.write(")(")
+                self.interleave(lambda: self.write(", "), self.visit_call_arg, defaults)
+                self.write(")")
+
+    def bind_lambda_arguments(self, args, names):
+        # A Python None may arrive as JS undefined. Only the count after
+        # expanding starred arguments can establish omission.
+        positional = [*args.posonlyargs, *args.args]
+        required = len(positional) - len(args.defaults)
+        invalid = []
+        if required:
+            invalid.append(f"$args.length < {required}")
+        if not args.vararg:
+            invalid.append(f"$args.length > {len(positional)}")
+        if invalid:
+            self.fill(f"if ({' || '.join(invalid)}) throw new globalThis.TypeError('Invalid positional count');")
+        for index, arg in enumerate(positional):
+            value = f"$args[{index}]"
+            if index >= required:
+                value = f"$args.length > {index} ? {value} : {names[index - required]}"
+            self.fill(f"let {javascript_identifier(arg.arg)} = {value};")
+        for arg, name in zip(args.kwonlyargs, names[len(args.defaults):], strict=True):
+            self.fill(f"let {javascript_identifier(arg.arg)} = {name};")
 
     def visit_Expr(self, node: ast.Expr):
         self.fill()
         self.set_precedence(_Precedence.YIELD, node.value)
-        self.traverse(node.value)
+        previous = self.discarded_expression
+        self.discarded_expression = node.value
+        try:
+            self.traverse(node.value)
+        finally:
+            self.discarded_expression = previous
         self.write(";")
 
     def visit_IfExp(self, node: ast.IfExp):
@@ -2855,7 +3028,7 @@ class Transpiler(_Unparser):
             self.traverse(node)
 
     def visit_ListComp(self, node):
-        if len(node.generators) > 1 or not isinstance(
+        if node.shared_target or len(node.generators) > 1 or not isinstance(
             node.generators[0].target, ast.Name
         ):
             self.visit_expanded_comprehension(node, "[]", "push")
@@ -2906,14 +3079,19 @@ class Transpiler(_Unparser):
         targets = [target for generator in node.generators for target in ast.walk(generator.target)
                    if isinstance(target, ast.Name)]
         bindings = {target.id: target for target in targets}
-        shared = len(bindings) != len(targets)
+        shared = node.shared_target or len(bindings) != len(targets)
         if shared:
-            # Python reuses a comprehension-local binding across clauses. A
-            # second `for(const x of [x])` instead shadows its own source with
-            # an uninitialized JS binding. Declare shared cells once, inside
-            # the comprehension closure and after the outer source evaluation.
+            # Closures see the same cell across iterations. Repeated targets
+            # also read that cell in the inner source, e.g. for x in [x].
+            for name in sorted(node.forward_targets):
+                self.write(f"const $missing${name}={{}};")
             self.write("let ")
-            self.interleave(lambda: self.write(","), self.traverse, bindings.values())
+            for index, (name, target) in enumerate(bindings.items()):
+                if index:
+                    self.write(",")
+                self.traverse(target)
+                if name in node.forward_targets:
+                    self.write(f"=$missing${name}")
             self.write(";")
         condition_counts = []
         for index, generator in enumerate(node.generators):
@@ -3071,7 +3249,8 @@ class Transpiler(_Unparser):
         value = getattr(node, "obj", None)
         if node.id in self.comparison_bindings:
             self.write(self.comparison_bindings[node.id])
-        elif node.id == "self" and isinstance(value, Instance):
+        elif (node.id == "self" and isinstance(value, Instance)
+              and not isinstance(value.storage_declaration.scope, LambdaScope)):
             self.write("this")
         elif getattr(node, "runtime_dependency", None) is not None:
             self.write(getattr(node, "runtime_alias", node.id))
@@ -3471,10 +3650,20 @@ class Transpiler(_Unparser):
         super().visit_Break(node)
 
     def visit_Return(self, node: ast.Return):
+        func = self.current_function
+        if func.is_method and func.name == "__init__" and is_builtin_class(func.return_type, "NoneType"):
+            # A derived JS constructor cannot return null. _create is a
+            # factory, so even an early exit must return the element.
+            if node.value is not None:
+                self.visit_Expr(ast.Expr(value=node.value))
+            self.fill("return this;" if self.is_custom_element_init(func) else "return;")
+            return
         self.fill("return")
         if node.value:
             self.write(" ")
             self.traverse(node.value)
+        elif self.needs_implicit_none(func):
+            self.write(" null")
         self.write(";")
 
     def visit_Tuple(self, node: ast.Tuple):
@@ -3482,7 +3671,7 @@ class Transpiler(_Unparser):
             self.interleave(lambda: self.write(", "), self.traverse, node.elts)
 
     def visit_Await(self, node: ast.Await):
-        with self.require_parens(_Precedence.AWAIT, node):
+        with self.call_result(node), self.require_parens(_Precedence.AWAIT, node):
             self.write("await ")
             self.set_precedence(_Precedence.ATOM, node.value)
             self.traverse(node.value)

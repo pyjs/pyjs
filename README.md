@@ -175,6 +175,42 @@ Default build output uses the source filename's stem (`__main__` for a package
 entry); use `-o build/app` to choose a package executable's name without colliding
 with the package's source directory.
 
+For a JVM console application, use `pyjs --target jvm app.py`. Run
+`pyjs build --target jvm app.py -o app.jar` to keep the compiled program,
+then launch it with `java -jar app.jar`. Running JVM output requires Java
+on PATH. JVM and LLVM files must define a synchronous, zero-argument entry
+function. Its name defaults to `main`; use `--entry play` to select
+`play` instead when running or building. Returning `None` exits normally,
+an integer sets the exit status, and a string writes UTF-8 to stdout
+without an implicit newline. Use `print` when a newline is wanted.
+
+Running a script with `pyjs app.py` uses Node and the same implicit return
+convention. In scripts run this way and in JVM and LLVM executables,
+an explicit `main()` discards the return value;
+`print(main())` prints it with a newline. The usual Python main guard
+works for either invocation. These calls run in the compiled program,
+so building a JAR or native binary does not read input from `main`.
+If the guard has no direct launch, PyJS treats it as Python-only code
+and calls the selected entry implicitly. For example, `sys.exit(main())`
+can set the exit status in Python while PyJS uses the integer returned
+by `main`. A guarded `asyncio.run(main())` works similarly with Node,
+which awaits the entry itself. Put any required runtime logic, including
+exception handling, inside the entry function.
+The separate Node module builder imports Python code as described below.
+
+Terminal programs on Node, JVM and LLVM can read a UTF-8 line with
+`input(prompt)`, catch `EOFError`, and use `random.randint(a, b)`
+with inclusive endpoints. The JVM and LLVM integer domain is signed
+64-bit; ordinary JavaScript integers must be safe integers. No shared
+random sequence or seed API is promised. Browsers have no standard input.
+
+To share a loop such as `play(read: Callable[[str], str])` across hosts,
+call `play(input)` from the terminal entry. A separate browser entry can
+pass a function that calls `window.prompt` and raises `EOFError` on cancel.
+For example, `pyjs build game:web --include-main` writes `game.web.html`,
+JavaScript and a Python source map. If `web` is annotated `-> None`, PyJS
+loads the script into an empty page and calls it only in the browser.
+
 Clang also needs the host's linker and C runtime
 development libraries: Xcode Command Line Tools on macOS, or MSVC Build Tools,
 the Windows SDK and Clang's compiler-rt on Windows. Use matching 64-bit Python
@@ -184,12 +220,11 @@ This compiles for the current host, not an arbitrary cross-compilation
 target. CI compiles and executes on Linux, macOS and Windows, each on x64 and
 arm64, including loading native libraries into Python. The executable entry
 point is a zero-argument `main()` returning `None` (success),
-`str` (written to stdout) or `int` (used as the process exit status). Simple
-top-level statements can be wrapped automatically. For scripts with helpers or
-a `__name__` guard, use the guarded `main()` pattern above; pass configuration
-into helpers rather than reading unannotated module globals. This avoids shared
-analysis limitations and gives the same behavior under CPython and native execution;
-CPython normally ignores a function's returned value. Imports, decorators and
+`str` (written to stdout) or `int` (used as the process exit status). LLVM
+wraps bare statements only in `-c` and stdin snippets. Keep the main guard
+limited to direct launches like `main()` or `print(main())`. Move other
+runtime logic into the entry function and pass configuration into helpers
+rather than reading unannotated module globals. Imports, decorators and
 module initialization execute in Python during analysis, so compile only code
 you trust. Program command-line arguments are not yet supported. Arbitrary
 Python packages and dynamic Python features are not automatically supported.
@@ -315,8 +350,9 @@ pyjs --perf -c 'print(sum(range(10)))'
 ```
 
 Use `--json` for structured results or `--perf` to compare Python and generated
-JavaScript timing. DOM, WebGPU, and other browser APIs still run through an
-application or browser test.
+JavaScript timing. You can inspect browser or Node code with `--src` and
+`--src-all`. PyJS checks host compatibility when you build or run the program.
+Run DOM, WebGPU, and other browser APIs in an application or browser test.
 
 Application classes can define ordinary synchronous instance methods such as
 `__iadd__` for JavaScript augmented assignment. PyJS preserves operand order
@@ -549,8 +585,12 @@ pyjs build my_service:main --target node -o dist/service.cjs
 node --enable-source-maps dist/service.cjs
 ```
 
-The generated module exports `main` without calling it when imported. Direct
-execution awaits it and reports failures with a nonzero exit status. Source maps
+The builder imports the Python module, so unguarded top-level calls run
+during the build. Keep terminal I/O inside the exported function. Put a
+Python-only launch under `if __name__ == "__main__":`. The bundle exports
+`main` without calling it when required. Direct execution awaits the
+function, ignores its return value and reports failures with a nonzero exit
+status. To display a result, print it inside the function. Source maps
 point back to Python. Use `pyjs.node.json` to exchange ordinary Python dictionaries
 with JSON host APIs. Other Python standard-library modules are not automatically
 translated into Node APIs.
@@ -743,6 +783,30 @@ union members must all support the operation. PyJS retains overrides
 for possible receiver types unless it can prove the exact implementation.
 Direct WebAssembly supports the lookup check on nullable references, but
 traps on a missing receiver because it has no Python exception handlers.
+
+When formatting a union, `print` may reach more than one implementation of
+`__str__`. Choose platform-specific implementations at the entry point. A
+browser build rejects reachable terminal input and Node file or process
+bindings. Node scripts and bundles reject managed browser npm imports and
+browser globals such as `window` and `document`. These checks use declared
+host requirements; they do not inspect arbitrary inline code.
+
+A callback such as `lambda: row.item` reads the field when you call it.
+If you want the value you just checked, save it in a local and capture
+that local instead. For example, after `isinstance(row.item, Text)`,
+`item = row.item` followed by `read = lambda: item` lets PyJS omit the
+other renderers, provided you don't reassign `item`.
+
+In JavaScript builds, `lambda item=row.item: item` evaluates the default
+when you create the callback. A later assignment to `row.item` won't change
+that default. If the value is mutable, the callback keeps a reference to it.
+
+If the local can be reassigned, a lambda or generator can see the new
+value. JavaScript compilation uses the local's declared type in that case.
+Native LLVM code can raise `TypeError` if a captured union value no longer
+matches an earlier narrowing. Check the value inside the callback. In a
+generator expression, put the check after the last `for` so it runs before
+each yield.
 
 ### Operator overloading
 

@@ -1674,15 +1674,15 @@ def test_common_numeric_string_conversions_validate_input():
         def main() -> None:
             integer: int = int('12')
             binary: int = int('101', base=2)
-            decimal: float = float('1.25')
+            decimal: float = $parse_float('1.25')
         """,
         r"""
-        import { parse_integer as $parse_integer } from './pyjs.python.js';
+        import { parse_integer as $parse_integer, parse_float as $parse_float } from './pyjs.python.js';
 
         export function main() {
             var integer = $parse_integer('12',null);
             var binary = $parse_integer('101',2);
-            var decimal = ((value)=>{const text=value.trim();if(/^[+-]?nan$/i.test(text))return NaN;if(/^[+-]?inf(?:inity)?$/i.test(text))return text[0]==='-'?-Infinity:Infinity;if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text))throw new RangeError(`could not convert string to float: '${value}'`);return Number(text);})('1.25');
+            var decimal = $parse_float('1.25');
         }
         """,
     )

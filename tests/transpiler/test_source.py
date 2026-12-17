@@ -13,6 +13,7 @@ from pyjs.analysis.analyzer import (
     InferenceVisitor,
     release_compilation,
 )
+from pyjs.analysis.diagnostics import CompilationError
 from pyjs.analysis.source import create_module
 from pyjs.decorators import js_metadata
 from pyjs.javascript.source import analyze_source, compile_source
@@ -403,6 +404,39 @@ def main():
     assert "static LABEL = 'ready';" in analysis.javascript
     assert "console.log(Status.READY);" in analysis.javascript
     assert "console.log(Status.LABEL);" in analysis.javascript
+
+
+def test_catalog_fields_are_typed_before_javascript_emission(tmp_path):
+    (tmp_path / "messages.json").write_text('{"too_low":"Too low"}', encoding="utf-8")
+    filename = str(tmp_path / "game.py")
+    source = """
+import json
+from pathlib import Path
+from pyjs import js
+
+class Catalog(type):
+    def __new__(mcls, name, bases, fields):
+        fields.update(json.loads(Path(__file__).with_name("messages.json").read_text(encoding="utf-8")))
+        return super().__new__(mcls, name, bases, fields)
+
+@js
+class Messages(metaclass=Catalog):
+    pass
+
+def main() -> str:
+    return Messages.too_low
+"""
+    with analyze_source(source, filename=filename) as analysis:
+        js = analysis.javascript
+        assert "static too_low = 'Too low';" in js.split("class Messages {", 1)[1].split("}", 1)[0]
+        assert "return Messages.too_low;" in js
+        assert "class Catalog" not in js and "messages.json" not in js
+    for expr, error in (
+        ("Messages.too_low.bit_length()", "Attribute 'bit_length' is not defined on 'str'"),
+        ("Messages.too_lwo", "Attribute 'too_lwo' is not defined on 'Messages'"),
+    ):
+        with pytest.raises(CompilationError, match=error):
+            analyze_source(source.replace("return Messages.too_low", f"return {expr}"), filename=filename)
 
 
 def test_js_module_scalar_bindings_infer_types_and_are_tree_shaken():

@@ -1050,14 +1050,14 @@ def test_javascript_int64_uses_bigint_at_representation_boundaries():
             }
 
             add(amount) {
-                this.value = BigInt.asIntN(64, BigInt(this.value + amount));
+                this.value = BigInt.asIntN(64, this.value + amount);
                 return this.value;
             }
         }
 
         export function choose(enabled, value) {
-            var offset = enabled ? value : BigInt.asIntN(64,BigInt('1'));
-            return BigInt.asIntN(64, BigInt(offset * BigInt(2)));
+            var offset = enabled ? value : 1n;
+            return BigInt.asIntN(64, offset * BigInt(2));
         }
 
         export function main() {

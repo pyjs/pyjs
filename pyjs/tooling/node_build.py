@@ -4,6 +4,7 @@ import importlib
 from collections.abc import Callable
 from pathlib import Path
 
+from pyjs.javascript.console import NodeConsole, node_console, terminal_source
 from pyjs.javascript.transpiler import bundle_with_source_map, javascript_identifier
 
 
@@ -20,12 +21,11 @@ def build_node(entry: Callable, output: Path, *, export_name: str = "main",
     output = output.resolve()
     if output.suffix != ".cjs":
         raise ValueError("Node bundle output must end in .cjs")
-    generated, _ = bundle_with_source_map(
-        entry, include_main=True, include_css=False, call_main=False,
-        expose_entry=True, filename=output.name,
-    )
-    if generated.npm_imports:
-        raise ValueError("Node bundles do not yet support managed browser npm imports")
+    with node_console.set(host := NodeConsole()):
+        generated, _ = bundle_with_source_map(
+            entry, include_main=True, include_css=False, call_main=False,
+            expose_entry=True, filename=output.name,
+        )
     output.parent.mkdir(parents=True, exist_ok=True)
     suffix = f"\nmodule.exports = {{{export_name}: __pyjsEntry__.{javascript_identifier(entry.__name__)}}};\n"
     if executable:
@@ -44,10 +44,12 @@ def build_node(entry: Callable, output: Path, *, export_name: str = "main",
             "  });\n}\n"
         )
     prefix = "#!/usr/bin/env node\n" if executable else ""
+    if host.terminal_input:
+        prefix += terminal_source(commonjs=True)
     output.write_text(prefix + generated.javascript + suffix +
                       f"//# sourceMappingURL={output.name}.map\n", encoding="utf-8")
     output.with_suffix(output.suffix + ".map").write_text(
-        generated.source_map.shifted(1 if executable else 0).to_json(), encoding="utf-8",
+        generated.source_map.shifted(prefix.count("\n")).to_json(), encoding="utf-8",
     )
     if executable:
         output.chmod(output.stat().st_mode | 0o111)

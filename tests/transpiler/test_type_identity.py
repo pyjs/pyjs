@@ -802,7 +802,7 @@ def test_builtin_object_check_evaluates_its_operand_once():
         }
 
         export function main(events) {
-            return (observe(events),true);
+            return ((observe(events), null),true);
         }
     ''')
 

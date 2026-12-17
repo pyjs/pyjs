@@ -1,13 +1,17 @@
+import ast
+import builtins
 from collections.abc import Callable, Iterable, Iterator
 from functools import partial
 from typing import Self, overload
 
-from pyjs import js
+from pyjs import JS, js
 from pyjs.decorators import (
+    configure_js,
     integer_index_parameters,
     js_metadata,
     preserves_numeric_format,
 )
+from pyjs.javascript.console import node_console, read_utf8_line
 from pyjs.numeric import NumericFormat
 
 
@@ -16,7 +20,6 @@ def is_int64_format(value: NumericFormat | None) -> bool:
         value is not None
         and value.kind == "integer"
         and value.bits == 64
-        and value.signed
     )
 
 
@@ -84,7 +87,8 @@ def numeric_addition_expression(
     numeric: NumericFormat | None,
 ) -> str:
     if is_int64_format(numeric):
-        return f"BigInt.asIntN(64,BigInt({left})+BigInt({right}))"
+        method = "asIntN" if numeric.signed else "asUintN"
+        return f"BigInt.{method}(64,BigInt({left})+BigInt({right}))"
     return normalize_numeric_expression(f"{left}+{right}", numeric)
 
 
@@ -133,8 +137,44 @@ def unpack_starred(
     return result
 
 
+@js.inline("({value} !== null && typeof {value} === 'object' && Object.getPrototypeOf({value}) === Object.prototype)")
+def is_plain_record(value: object) -> bool: ...
+
+
+@js.inline("({value} instanceof Map ? {value}.entries() : Object.entries({value}))")
+def mapping_repr_items(value: object) -> Iterable[tuple[object, object]]: ...
+
+
+@js.inline("(Object.hasOwn({value}, '$pyjsName') ? {value}.$pyjsName : {value}.name)")
+def function_name(value: object) -> str: ...
+
+
+@js.inline("typeof {value} === 'function'")
+def is_function(value: object) -> bool: ...
+
+
+# ES classes have a non-writable prototype; ordinary functions do not.
+@js.inline("Object.getOwnPropertyDescriptor({value}, 'prototype')?.writable === false")
+def is_class_constructor(value: object) -> bool: ...
+
+
+@js.inline("Object.prototype.toString.call({value}) === '[object Object]' "
+           "? Object.getPrototypeOf({value})?.constructor : null")
+def instance_constructor(value: object) -> object: ...
+
+
 @js.inline("typeof {value}?.__repr__ === 'function' ? {value}.__repr__() : null")
 def custom_repr_or_none(value: object) -> str | None: ...
+
+
+@js.inline("typeof {value}?.__str__ === 'function' ? {value}.__str__() : null")
+def custom_str_or_none(value: object) -> str | None: ...
+
+
+# Calling str() on the erased object here would retain every reachable
+# __str__ override, including dependencies from unrelated classes.
+@js.inline("String({value})")
+def host_string(value: object) -> str: ...
 
 
 @js.inline("typeof {value}?.__ne__ === 'function' ? {value}.__ne__({other}) : null")
@@ -181,18 +221,13 @@ return text.replace(/e([+-]?)(\d+)$/, (_, sign, exponent) =>
 )
 
 
-@js
-def contains_identity(values: list[object], target: object) -> bool:
-    for value in values:
-        if value is target:
-            return True
-    return False
+# A synchronous __repr__ can call back through a different renderer.
+# JS Map keys preserve identity even for mutable containers.
+active_reprs: JS[dict[object, str]] = {}
 
 
 @js
-def repr_value(value: object, active: list[object] | None = None) -> str:
-    if active is None:
-        active = []
+def repr_value(value: object) -> str:
     if value is None:
         return "None"
     if isinstance(value, bool):
@@ -200,56 +235,69 @@ def repr_value(value: object, active: list[object] | None = None) -> str:
     if isinstance(value, str):
         return repr_string(value)
 
+    marker = active_reprs.get(value)
+    if marker is not None:
+        return marker
     if isinstance(value, list):
-        if contains_identity(active, value):
-            return "[...]"
-        active.append(value)
-        parts: list[str] = []
-        for item in value:
-            parts.append(repr_value(item, active))
-        active.pop()
-        return "[" + ", ".join(parts) + "]"
+        active_reprs[value] = "[...]"
+        try:
+            parts: list[str] = []
+            for item in value:
+                parts.append(repr_value(item))
+            return "[" + ", ".join(parts) + "]"
+        finally:
+            del active_reprs[value]
 
-    if isinstance(value, dict):
-        if contains_identity(active, value):
-            return "{...}"
-        active.append(value)
-        entries: list[str] = []
-        for key, item in value.items():
-            entries.append(repr_value(key, active) + ": " + repr_value(item, active))
-        active.pop()
-        return "{" + ", ".join(entries) + "}"
+    if isinstance(value, dict) or is_plain_record(value):
+        active_reprs[value] = "{...}"
+        try:
+            entries: list[str] = []
+            for key, item in mapping_repr_items(value):
+                entries.append(repr_value(key) + ": " + repr_value(item))
+            return "{" + ", ".join(entries) + "}"
+        finally:
+            del active_reprs[value]
 
     if isinstance(value, set):
         if not value:
             return "set()"
-        set_parts: list[str] = []
-        for item in value:
-            set_parts.append(repr_value(item, active))
-        return "{" + ", ".join(set_parts) + "}"
+        active_reprs[value] = "set(...)"
+        try:
+            set_parts: list[str] = []
+            for item in value:
+                set_parts.append(repr_value(item))
+            return "{" + ", ".join(set_parts) + "}"
+        finally:
+            del active_reprs[value]
 
+    if is_function(value):
+        name = function_name(value)
+        if is_class_constructor(value):
+            return "<class '" + name + "'>"
+        return "<function " + name + ">"
     custom = custom_repr_or_none(value)
     if custom is not None:
         return custom
-    return str(value)
+    constructor = instance_constructor(value)
+    if constructor is not None:
+        return "<" + function_name(constructor) + " object>"
+    return host_string(value)
 
 
 @js
-def repr_tuple(
-    values: tuple[object],
-    active: list[object] | None = None,
-) -> str:
-    if active is None:
-        active = []
-    if contains_identity(active, values):
-        return "(...)"
-    active.append(values)
-    parts: list[str] = []
-    for value in values:
-        parts.append(repr_value(value, active))
-    active.pop()
-    suffix = "," if len(parts) == 1 else ""
-    return "(" + ", ".join(parts) + suffix + ")"
+def repr_tuple(values: tuple[object]) -> str:
+    marker = active_reprs.get(values)
+    if marker is not None:
+        return marker
+    active_reprs[values] = "(...)"
+    try:
+        parts: list[str] = []
+        for value in values:
+            parts.append(repr_value(value))
+        suffix = "," if len(parts) == 1 else ""
+        return "(" + ", ".join(parts) + suffix + ")"
+    finally:
+        del active_reprs[values]
 
 
 @js.inline("{values}.splice({start}, {delete_count}, ...{replacement})")
@@ -677,8 +725,11 @@ if (Array.from(fill).length !== 1) {
 }
 const padding = width - Array.from(value).length;
 if (padding <= 0) return value;
+if (mode === 'zero' && /^[+-]/.test(value)) {
+    return value[0] + fill.repeat(padding) + value.slice(1);
+}
 const left = mode === 'left' ? 0 :
-    mode === 'right' ? padding : Math.floor(padding / 2);
+    mode === 'center' ? Math.floor(padding / 2) : padding;
 return fill.repeat(left) + value + fill.repeat(padding - left);
 """
 )
@@ -884,12 +935,16 @@ return parts;
 )
 
 
-@js.inline(
-    "new Set({values} instanceof Map ? {values}.keys() : "
-    "({values} != null && typeof {values} === 'object' && "
-    "!{values}[Symbol.iterator] ? Object.keys({values}) : {values}))"
-)
+@js
 def copy_set(values: Iterable[object]) -> set[object]: ...
+
+
+copy_set.source("""\
+if (values instanceof Map) return new Set(values.keys());
+if (values != null && typeof values === 'object' && !values[Symbol.iterator])
+    return new Set(Object.keys(values));
+return new Set(values);
+""")
 
 
 @js
@@ -1549,11 +1604,15 @@ class _Iterator[V](_Iterable[V]): ...
 class _Awaitable[T](_object): ...
 
 
+def none_text(self, **kwargs):
+    return "'None'" if self == "null" else f"({self}, 'None')"
+
+
 class _NoneType(_object):
-    @js.inline("'None'")
+    @js.inline(none_text)
     def __str__(self) -> str: ...
 
-    @js.inline("'None'")
+    @js.inline(none_text)
     def __repr__(self) -> str: ...
 
 
@@ -1589,6 +1648,69 @@ def require_receiver(value: object, name: str) -> object:
     if value is None:
         raise AttributeError("'NoneType' object has no attribute '" + name + "'")
     return value
+
+
+@js
+class NameError(Exception):
+    pass
+
+
+@js
+class UnboundLocalError(NameError):
+    pass
+
+
+@js.runtime(NameError)
+class _NameError(_Exception):
+    pass
+
+
+@js.runtime(UnboundLocalError)
+class _UnboundLocalError(_NameError):
+    pass
+
+
+@js
+def read_comprehension_target(value: object, missing: object, name: str, captured: bool) -> object:
+    if value is missing:
+        if captured:
+            raise NameError(
+                "cannot access free variable '" + name + "' where it is not associated with a value in enclosing scope"
+            )
+        raise UnboundLocalError(
+            "cannot access local variable '" + name + "' where it is not associated with a value"
+        )
+    return value
+
+
+@js
+class EOFError(Exception):
+    pass
+
+
+@js.runtime(EOFError)
+class _EOFError(_Exception):
+    pass
+
+
+@js
+def read_line(prompt: str = "", /) -> str:
+    line = read_utf8_line(prompt)
+    if line is None:
+        raise EOFError("EOF when reading a line")
+    return line
+
+
+@js.inline(call=read_line)
+def _input(prompt: str = "", /) -> str: ...
+
+
+@_input.value
+def _input(*prompts: str) -> str:
+    return input(prompts[0] if prompts else "")
+
+
+configure_js(_input, host="node")
 
 
 @js
@@ -1672,8 +1794,19 @@ def raise_stop_iteration() -> None:
     raise StopIteration()
 
 
-@js.inline("BigInt.asIntN(64, BigInt({value}))")
+def normalize_bigint(value, _arg_formats, _result_format, **kwargs):
+    method = "asIntN" if _result_format.signed else "asUintN"
+    if not is_int64_format(_arg_formats[0]):
+        value = f"BigInt({value})"
+    return f"BigInt.{method}(64, {value})"
+
+
+@js.inline(normalize_bigint)
 def _normalize_int64(value: int | str) -> int: ...
+
+
+@js.inline(normalize_bigint)
+def _normalize_uint64(value: int | str) -> int: ...
 
 
 @js.inline("BigInt({value})")
@@ -1682,6 +1815,10 @@ def _int64_operand(value: int | str) -> int: ...
 
 @js.inline("Number({value})")
 def _float_operand(value: int) -> float: ...
+
+
+@js.inline("Number({value})")
+def _bool_to_int(value: bool) -> int: ...
 
 
 @js
@@ -2113,13 +2250,14 @@ def _divmod(
                 right = f"Number({right})"
         return f"{float_divmod}({left},{right})"
     if numeric.bits == 64:
+        method = "asIntN" if numeric.signed else "asUintN"
         return (
             "((left,right)=>{if(right===0n)throw new Error('division by zero');"
             "let remainder=left%right;let quotient=left/right;"
             "if(remainder!==0n&&((right<0n)!==(remainder<0n))){"
             "remainder+=right;quotient-=1n;}"
-            "return [BigInt.asIntN(64,quotient),"
-            f"BigInt.asIntN(64,remainder)];}})(BigInt({left}),BigInt({right}))"
+            f"return [BigInt.{method}(64,quotient),"
+            f"BigInt.{method}(64,remainder)];}})(BigInt({left}),BigInt({right}))"
         )
     result = f"{float_divmod}({left},{right})"
     quotient = normalize_numeric_expression("values[0]", numeric)
@@ -2227,30 +2365,75 @@ return result;
 
 
 @js
-def parse_integer(value: object, base: int | None) -> int: ...
+def number_to_integer(value: object) -> int: ...
 
 
-parse_integer.source(
+number_to_integer.source(
     """\
-const explicitBase = base !== null;
-if (typeof value !== 'string') {
-    if (explicitBase) {
-        throw new TypeError("int() can't convert non-string with explicit base");
-    }
-    if (typeof value !== 'number' && typeof value !== 'boolean'
-        && typeof value !== 'bigint') {
-        throw new TypeError('int() argument must be a string or a number');
-    }
-    const number = Math.trunc(Number(value));
-    if (!Number.isSafeInteger(number)) {
-        throw new RangeError('integer result exceeds JavaScript safe integer range');
-    }
-    return number === 0 ? 0 : number;
+const number = Math.trunc(Number(value));
+if (!Number.isSafeInteger(number)) {
+    throw new RangeError('integer result exceeds JavaScript safe integer range');
 }
-const original = value;
-base = explicitBase ? base : 10;
+return number === 0 ? 0 : number;
+"""
+)
+
+
+@js
+def numeric_text(value: str) -> str: ...
+
+
+numeric_text.source(
+    r"""
+// Python accepts Unicode decimal digits (including in a base prefix).
+// Decimal blocks consist of one or more consecutive runs of ten digits.
+let text = value;
+if (/[^\x00-\x7f]/.test(text)) {
+    text = text.replace(/\p{Nd}/gu, digit => {
+        const code = digit.codePointAt(0);
+        if (code < 128) return digit;
+        let first = code;
+        while (/\p{Nd}/u.test(String.fromCodePoint(first - 1))) first--;
+        return String((code - first) % 10);
+    });
+}
+const space = /[\t-\r \x85\p{Z}]/u;
+let start = 0, end = text.length;
+while (start < end && space.test(text[start])) start++;
+while (end > start && space.test(text[end - 1])) end--;
+return text.slice(start, end);
+"""
+)
+
+
+@js
+def is_numeric_value(value: object) -> bool: ...
+
+
+is_numeric_value.source("""\
+const type = typeof value;
+return type === 'number' || type === 'boolean' || type === 'bigint';
+""")
+
+
+@js
+def parse_integer(value: object, base: int | None) -> int:
+    if isinstance(value, str):
+        return integer_digits(numeric_text(value), value, 10 if base is None else base)
+    if base is not None:
+        raise TypeError("int() can't convert non-string with explicit base")
+    if not is_numeric_value(value):
+        raise TypeError("int() argument must be a string or a number")
+    return number_to_integer(value)
+
+
+@js
+def integer_digits(text: str, original: str, base: int) -> int: ...
+
+
+integer_digits.source(
+    r"""
 const requestedBase = base;
-let text = value.trim();
 if (!Number.isInteger(base) || (base !== 0 && (base < 2 || base > 36))) {
     throw new RangeError('int() base must be >= 2 and <= 36, or 0');
 }
@@ -2310,6 +2493,10 @@ class _int(_object):
     @__init__.inline(parse_integer=parse_integer)
     def __init__(parse_integer, other="0", base="null", **kwargs):
         return f"{parse_integer}({other},{base})"
+
+    @__init__.analyze
+    def __init__(call):
+        return call.integer_conversion(number_to_integer)
 
     @js.inline("{self}")
     def __bool__(self) -> bool: ...
@@ -2478,27 +2665,49 @@ class _bool(_int):
     def __rxor__(self, other: bool) -> bool: ...
 
 
+@js
+def float_digits(text: str, original: str) -> float: ...
+
+
+float_digits.source(
+    r"""
+if (/^[+-]?nan$/i.test(text)) return NaN;
+if (/^[+-]?inf(?:inity)?$/i.test(text)) return text[0] === '-' ? -Infinity : Infinity;
+if (text.includes('_') && !/(?:^|[^\d])_|_(?:[^\d]|$)/.test(text)) {
+    text = text.replaceAll('_', '');
+}
+if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) {
+    throw new RangeError("could not convert string to float: '" + original + "'");
+}
+return Number(text);
+"""
+)
+
+
+@js
+def parse_float(value: object) -> float:
+    if isinstance(value, str):
+        return float_digits(numeric_text(value), value)
+    if not is_numeric_value(value):
+        raise TypeError("float() argument must be a string or a real number")
+    return float_value(value)
+
+
+@js.inline("Number({value})")
+def float_value(value: object) -> float: ...
+
+
 class _float(_object):
     @js
     def __init__(self, other: object = 0): ...
 
     @__init__.inline
-    def __init__(other="0", _arg_types=(), **kwargs):
-        if not _arg_types:
-            return "0"
-        if _arg_types[0].name == "str":
-            return (
-                "((value)=>{const text=value.trim();"
-                "if(/^[+-]?nan$/i.test(text))return NaN;"
-                "if(/^[+-]?inf(?:inity)?$/i.test(text))"
-                "return text[0]==='-'?-Infinity:Infinity;"
-                "if(!/^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:e[+-]?\\d+)?$/i"
-                ".test(text))throw new RangeError(`could not convert string to float: "
-                "'${value}'`);"
-                "return Number(text);})"
-                f"({other})"
-            )
-        return f"Number({other})"
+    def __init__(other=None, **kwargs):
+        return "0" if other is None else f"Number({other})"
+
+    @__init__.analyze
+    def __init__(call):
+        return call.float_conversion(parse_float)
 
     @js.inline("{self} !== 0")
     def __bool__(self) -> bool: ...
@@ -2702,12 +2911,7 @@ class _str(_object):
     def title(self) -> str: ...
 
     @integer_index_parameters("width")
-    @js.inline(
-        "((value,width)=>{{const padding=width-Array.from(value).length;"
-        "if(padding<=0)return value;const sign=/^[+-]/.test(value)?value[0]:'';"
-        "const digits=sign?value.slice(1):value;"
-        "return sign+'0'.repeat(padding)+digits;}})({self},{width})"
-    )
+    @js.inline("{justify}({self},{width},'0','zero')", justify=justify_string)
     def zfill(self, width: int, /) -> str: ...
 
     @integer_index_parameters("width")
@@ -3941,7 +4145,7 @@ def iterable_source(value, value_type, *, allow_none=False):
     ):
         try:
             iterator = value_type.find("__iter__")
-        except NameError:
+        except builtins.NameError:
             pass
         else:
             if iterator.inline_decorator is not None:
@@ -4265,61 +4469,128 @@ def _classmethod():
 
 
 @js
-def _print(*objects: object, sep: str = " ", end: str = "\n") -> None:
+def print_value(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    # Neither static methods on a constructor nor keys on a TypedDict
+    # define how to display the class or record itself.
+    if not is_function(value) and not is_plain_record(value):
+        custom = custom_str_or_none(value)
+        if custom is not None:
+            return custom
+    return repr_value(value)
+
+
+@js
+def _print(*objects: object, sep: str = " ", end: str = "\n", flush: bool = False) -> None:
     pass
+
+
+def dynamic_print_renderer(arg_type):
+    # A class alias can carry the same inferred type as an instance.
+    # Only the runtime renderer can safely decide to call __str__.
+    members = getattr(arg_type, "types", (arg_type,))
+    if any(
+        not member.container.scope.is_builtins
+        or type_name(member) in {"object", "type", "list", "dict", "set"}
+        or (len(members) > 1 and type_name(member) in {"bool", "tuple"})
+        for member in members
+    ):
+        return print_value
+    return None
+
+
+@js
+def write_print(groups: list[object], options: object, stream: object | None = None) -> None: ...
+
+
+write_print.source("""\
+const {sep = " ", end = "\\n"} = options;
+const stdout = stream ?? globalThis.process?.stdout;
+let text = "";
+let first = true;
+function write(part) {
+    if (stdout) stdout.write(part);
+    else text += part;
+}
+function item(value, render) {
+    if (!first) write(sep);
+    first = false;
+    write(String(render ? render(value) : value));
+}
+for (const [value, render, spread] of groups) {
+    if (spread) {
+        for (const element of value) item(element, render);
+    } else {
+        item(value, render);
+    }
+}
+if (stdout) write(end);
+else console.log(text + (end === "\\n" ? "" : end));
+""")
 
 
 @_print.analyze
 def _print(call):
     call.stringify_arguments("float")
-    if any(keyword.arg in {"sep", "end"} for keyword in call.node.keywords):
-        call.stringify_arguments("list", "tuple", "dict", "set")
-    return call.argument_dunders("__str__")
+    args = call.node.args
+    joined = bool(call.node.keywords) or len(args) > 1 or any(isinstance(arg, ast.Starred) for arg in args)
+    return call.print_arguments(joined=joined, fallback=dynamic_print_renderer, writer=write_print)
+
+
+def print_scalar(obj, arg_type, arg_format):
+    if arg_type.name == "NoneType":
+        return none_text(obj)
+    if any(member.name == "NoneType" for member in getattr(arg_type, "types", ())):
+        return f"((value)=>value===null?'None':value)({obj})"
+    if arg_type.name == "bool":
+        return f"({obj} ? 'True' : 'False')"
+    if is_int64_format(arg_format):
+        return f"String({obj})"
+    return obj
 
 
 @_print.inline
-def _print(_arg_strs, _arg_types, _arg_formats, _keyword_strs, **kwargs):
+def _print(_arg_strs, _arg_types, _arg_formats, _keyword_strs, _starred_sources, **kwargs):
     objects = []
-    for obj, arg_type, arg_format in zip(
-        _arg_strs,
-        _arg_types,
-        _arg_formats,
-        strict=True,
-    ):
-        member_names = {member.name for member in getattr(arg_type, "types", (arg_type,))}
-        if arg_type.name == "iter":
+    writer = kwargs.get("_writer")
+    for index, (obj, arg_type, arg_format) in enumerate(zip(_arg_strs, _arg_types, _arg_formats, strict=True)):
+        renderer = kwargs.get(f"_stringify{index}")
+        starred = index in _starred_sources
+        if not renderer and arg_type.name == "iter" and not starred:
             obj = f"...{obj}"
-        elif arg_type.name == "NoneType":
-            obj = "'None'" if obj == "null" else f"({obj}, 'None')"
-        elif "NoneType" in member_names:
-            obj = f"((value)=>value===null?'None':value)({obj})"
-        elif arg_type.name == "bool":
-            obj = f"({obj} ? 'True' : 'False')"
-        elif is_int64_format(arg_format):
-            obj = f"String({obj})"
-        elif all(
-            not getattr(member.py_obj, "__builtin__", False)
-            and (method := member.find_attrs("__str__")) is not None
-            and not getattr(method.cls.py_obj, "__builtin__", False)
-            for member in getattr(arg_type, "types", (arg_type,))
-        ):
-            obj = f"{obj}.__str__()"
+            starred = True
+        if writer:
+            if starred:
+                obj = _starred_sources.get(index, f"[{obj}]")
+            if not renderer:
+                scalar = print_scalar("$item", arg_type, arg_format)
+                renderer = "null" if scalar == "$item" else f"$item=>{scalar}"
+            obj = f"[{obj}, {renderer}{', true' if starred else ''}]"
+        elif renderer:
+            obj = f"{renderer}({obj})"
+        else:
+            obj = print_scalar(obj, arg_type, arg_format)
         objects.append(obj)
 
-    sep = _keyword_strs.get("sep", "' '")
-    end = _keyword_strs.get("end")
     args = ", ".join(objects)
-    if "sep" not in _keyword_strs and end is None:
-        return f"console.log({args})"
+    host = node_console.get()
+    terminal = host is not None and host.terminal_input
+    if writer:
+        options = ", ".join(f"{name}: {value}" for name, value in _keyword_strs.items())
+        stream = ", {stream: __pyjs$console}" if terminal else ""
+        return f"{writer}([{args}], {{{options}}}{stream})"
 
-    text = f"[{args}].join({sep})"
-    if end is None:
-        return f"console.log({text})"
-    return (
-        "((text,end)=>globalThis.process?.stdout?.write(text+end)??"
-        "console.log(text+(end==='\\n'?'':end)))"
-        f"({text}, {end})"
+    # Node treats a leading string as a format template with multiple arguments.
+    leading_string = len(objects) > 1 and any(
+        type_name(member) in {"str", "object"}
+        for member in getattr(_arg_types[0], "types", (_arg_types[0],))
     )
+    console = "__pyjs$console" if terminal else "console"
+    if not _keyword_strs and not leading_string:
+        return f"{console}.log({args})"
+    sep = _keyword_strs.get("sep", "' '")
+    return f"{console}.log([{args}].join({sep}))"
 
 
 def base_string(num, _arg_types, prefix, base, **kwargs):
@@ -4343,20 +4614,36 @@ def _oct(num: int) -> str: ...
 def _hex(num: int) -> str: ...
 
 
-@js.inline(
-    "((characters)=>{{if(characters.length!==1)throw new TypeError("
-    "`ord() expected a character, but string of length ${{characters.length}} "
-    "found`);return characters[0].codePointAt(0);}})(Array.from({value}))"
-)
+@js
+def character_code(value: str) -> int: ...
+
+
+character_code.source("""\
+const length = Array.from(value).length;
+if (length !== 1) {
+    throw new TypeError(`ord() expected a character, but string of length ${length} found`);
+}
+return value.codePointAt(0);
+""")
+
+
+@js.inline(call=character_code)
 def _ord(value: str, /) -> int: ...
 
 
+@js.inline("String.fromCodePoint({value})")
+def from_code_point(value: int) -> str: ...
+
+
+@js
+def character_from_code(value: int) -> str:
+    if value < 0 or value > 0x10ffff:
+        raise ValueError("chr() arg not in range(0x110000)")
+    return from_code_point(value)
+
+
 @integer_index_parameters("value")
-@js.inline(
-    "((value)=>{{if(value<0||value>0x10ffff)throw new RangeError("
-    "'chr() arg not in range(0x110000)');return String.fromCodePoint(value);}})"
-    "({value})"
-)
+@js.inline(call=character_from_code)
 def _chr(value: int, /) -> str: ...
 
 

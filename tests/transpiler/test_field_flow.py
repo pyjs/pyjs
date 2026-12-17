@@ -408,6 +408,177 @@ def test_deferred_reads_and_nonlocal_exits(body):
         analyze_source(guarded(body), wrap=False, environment=JS_ENVIRONMENT)
 
 
+@pytest.mark.parametrize("expression", [
+    "lambda: item.share()",
+    "lambda: lambda: item.share()",
+    "lambda: [item.share() for _ in [1]]",
+    "(item.share() for _ in [1])",
+    "(v for _ in [1] for v in [item.share()])",
+    "(item.share() for _ in [1] if isinstance(item, Published) for i in [1, 2])",
+])
+def test_deferred_read_cannot_use_a_guard_before_reassignment(expression):
+    source = SOURCE + f'''
+def main(item: Published | Draft) -> int:
+    if isinstance(item, Published):
+        read = {expression}
+        item = Draft()
+    return 0
+'''
+    with pytest.raises(CompilationError, match="share"):
+        analyze_source(source, wrap=False, environment=JS_ENVIRONMENT)
+
+
+@pytest.mark.parametrize("expression", [
+    "lambda: item.share() if isinstance(item, Published) else 0",
+    "(item.share() for _ in [1] if isinstance(item, Published))",
+    "(item.share() for _ in [1] for i in [1, 2] if isinstance(item, Published))",
+    "(i for _ in [1] if isinstance(item, Published) for i in [item.share()])",
+    "(v.share() for v in [item, Draft()] if isinstance(v, Published) for _ in [1, 2])",
+    "(n for n in [item.share()])",
+    "[item.share() for _ in [1]]",
+    "lambda: saved.share()",
+])
+def test_capture_keeps_fresh_guards_and_immediate_reads(expression):
+    source = SOURCE + f'''
+def main(item: Published | Draft) -> int:
+    if isinstance(item, Published):
+        saved = item
+        read = {expression}
+        item = Draft()
+    return 0
+'''
+    with analyze_source(source, wrap=False, environment=JS_ENVIRONMENT) as analysis:
+        assert "share" in analysis.types
+
+
+def test_loop_can_replace_a_guarded_capture_on_the_next_iteration():
+    source = SOURCE + '''
+def main() -> int:
+    for item in [Published(), Draft()]:
+        if isinstance(item, Published):
+            read = lambda: item.share()
+    return read()
+'''
+    with pytest.raises(CompilationError, match="share"):
+        analyze_source(source, wrap=False, environment=JS_ENVIRONMENT)
+
+
+@pytest.mark.parametrize("result, expression", [
+    ("Callable[[], int]", "(lambda: item.share()) if isinstance(item, Published) else (lambda: 0)"),
+    ("int", "next(item.share() for _ in [1]) if isinstance(item, Published) else 0"),
+])
+def test_outer_assignment_cannot_rebind_a_lambda_parameter(result, expression):
+    source = "from collections.abc import Callable\n" + SOURCE + f'''
+def main() -> int:
+    factory: Callable[[Published | Draft], {result}] = lambda item: {expression}
+    read = factory(Published())
+    item = Draft()
+    return 0
+'''
+    with analyze_source(source, wrap=False, environment=JS_ENVIRONMENT) as analysis:
+        assert "share" in analysis.types
+
+
+def test_comprehension_target_does_not_rebind_an_enclosing_capture():
+    source = SOURCE + '''
+def main(item: Published | Draft) -> int:
+    if isinstance(item, Published):
+        read = lambda: item.share()
+        other = [item for item in [Draft()]]
+        return read()
+    return 0
+'''
+    with analyze_source(source, wrap=False, environment=JS_ENVIRONMENT) as analysis:
+        assert "share" in analysis.types
+
+
+@pytest.mark.parametrize("clause", [
+    "if [x for z in [1]]",
+    "if [x for x in [x]]",
+    "if (lambda: x)",
+])
+def test_comprehension_read_of_changing_layout_requires_compatible_storage(clause):
+    source = f'''
+def main() -> int:
+    return len([x for x in [1] for i in [1, 2] {clause} for x in ["done"]])
+'''
+    with pytest.raises(CompilationError, match="targets cannot change type or representation"):
+        analyze_source(source, wrap=False, environment=JS_ENVIRONMENT)
+
+
+@pytest.mark.parametrize("first, second", [
+    ("n", "0.5"),
+    ("Draft()", "Published()"),
+])
+def test_comprehension_capture_after_an_inner_loop_checks_every_write(first, second):
+    source = "from collections.abc import Callable\n" + SOURCE + f'''
+def main() -> str:
+    reads: list[Callable[[], str]] = [
+        lambda: str(item) for n in [1, 2] for item in [{first}]
+        for i in [0] for item in ([{second}] if n == 1 else [])
+    ]
+    return reads[0]()
+'''
+    with pytest.raises(CompilationError, match="targets cannot change type or representation"):
+        analyze_source(source, wrap=False, environment=JS_ENVIRONMENT)
+
+
+def test_repeated_comprehension_cell_cannot_hide_an_incompatible_write():
+    source = SOURCE + '''
+def main() -> int:
+    items: list[Published | Draft] = [Published(), Draft()]
+    reads = [lambda: item.share() for item in items if isinstance(item, Published) for item in [item]]
+    return reads[0]()
+'''
+    # The final Draft stays in the cell even though it never reaches the
+    # narrower second assignment. A distinct inner name is a safe snapshot.
+    with pytest.raises(CompilationError, match="targets cannot change type or representation"):
+        analyze_source(source, wrap=False, environment=JS_ENVIRONMENT)
+    snapshot = source.replace("item.share()", "saved.share()").replace("for item in [item]", "for saved in [item]")
+    with analyze_source(snapshot, wrap=False, environment=JS_ENVIRONMENT) as analysis:
+        assert "share" in analysis.types
+
+
+@pytest.mark.parametrize("clauses, accepted", [
+    ("if isinstance(item, Published) for i in [1, 2] for copy in [item] for item in items", False),
+    ("if isinstance(item, Published) for i in [1, 2] for copy in [item] for other in items", True),
+    ("for i in [1, 2] if isinstance(item, Published) for copy in [item] for item in items", True),
+])
+def test_comprehension_guard_must_hold_on_every_iteration(clauses, accepted):
+    source = SOURCE + f'''
+def main(items: list[Published | Draft]) -> int:
+    item = "outer"
+    reads = [copy.share() for item in items {clauses}]
+    return len(reads)
+'''
+    if accepted:
+        with analyze_source(source, wrap=False, environment=JS_ENVIRONMENT) as analysis:
+            assert "share" in analysis.types
+    else:
+        with pytest.raises(CompilationError, match="share"):
+            analyze_source(source, wrap=False, environment=JS_ENVIRONMENT)
+
+
+@pytest.mark.parametrize("clauses", [
+    "if save(lambda: later.share()) for item in items",
+    "for item in (items if save(lambda: later.share()) else items)",
+    "for i in ([1, 2] if save(lambda: later.share()) else [3]) for item in items",
+])
+def test_comprehension_forward_capture_observes_intervening_assignment(clauses):
+    source = "from collections.abc import Callable\n" + SOURCE + f'''
+@js
+def save(read: Callable[[], int]) -> bool:
+    return True
+
+def main(items: list[Published | Draft]) -> int:
+    reads = [later for item in items if isinstance(item, Published)
+             {clauses} for later in [item]]
+    return len(reads)
+'''
+    with pytest.raises(CompilationError, match="share"):
+        analyze_source(source, wrap=False, environment=JS_ENVIRONMENT)
+
+
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
 def test_captured_value_does_not_depend_on_later_writes(environment):
     source = guarded("item = box.item\nbox.replace()\nreturn item.share()")

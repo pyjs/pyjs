@@ -971,9 +971,9 @@ def test_mutating_set_operations_have_explicit_runtime_lowering():
         import { intersection_update_set as $intersection_update_set, difference_update_set as $difference_update_set, symmetric_difference_update_set as $symmetric_difference_update_set } from './pyjs.python.js';
 
         export function main(values) {
-            var intersection = $intersection_update_set(values, [1], new Set([2]));
-            var difference = $difference_update_set(values, [3], new Set([4]));
-            var symmetric = $symmetric_difference_update_set(values, [5]);
+            var intersection = ($intersection_update_set(values, [1], new Set([2])), null);
+            var difference = ($difference_update_set(values, [3], new Set([4])), null);
+            var symmetric = ($symmetric_difference_update_set(values, [5]), null);
         }
         """,
     )
@@ -1002,7 +1002,7 @@ def test_set_variadic_operations_have_explicit_runtime_lowering():
             var copied = $union_set(values);
             var common = $intersection_set(values, [1, 2], new Set([2, 3]));
             var remaining = $difference_set(values, [1], new Set([2]));
-            var result = $update_set(values, [4], new Set([5]));
+            var result = ($update_set(values, [4], new Set([5])), null);
         }
         """,
     )

@@ -93,6 +93,7 @@ from pyjs.web.html import (
 
 from . import dataclasses as dataclass_ops
 from . import dom_types, enum_ops, models, nullable, super_proxy, unpacking
+from .console import read_line
 from .expressions import NativeExpressionLowering
 
 
@@ -163,7 +164,11 @@ class NativeInferenceVisitor(IRInferenceVisitor):
                 return ast.copy_location(
                     Constant(BUILTINS.search("NotImplementedType"), value=NotImplemented), node,
                 )
-        return super().visit_Name(node)
+        result = super().visit_Name(node)
+        if getattr(result.obj, "py_func", None) is native_builtins._input:
+            # LLVM can use read_line's optional prompt even through a callback.
+            return ast.copy_location(Name(resolve_imported(read_line, self.module, "read_line")), node)
+        return result
 
     def resolve_comparison_method(self, node, operator, left, right, left_type, right_type):
         if isinstance(operator, (ast.Eq, ast.NotEq)) and any(
@@ -1219,6 +1224,11 @@ class NativeInferenceVisitor(IRInferenceVisitor):
         retain(result, analyzed_value_type(result))
         return result
 
+    def deferred_binding(self, binding):
+        # Native payload loads check the original narrowing at runtime.
+        # Guard expressions instead read the current storage below.
+        return binding
+
     def guard_value(self, value, *, preserve_local=False):
         # A fresh guard observes storage, not an earlier flow proof.
         # A deferred closure can run after a capture becomes None OR another
@@ -1229,13 +1239,8 @@ class NativeInferenceVisitor(IRInferenceVisitor):
                 # A selected and/or operand carries a result type, not just a
                 # Boolean test. Retain proofs established in this execution;
                 # only enclosing creation-time proofs can be stale captures.
-                if self.deferred_parent is None:
+                if not self.captured_binding(binding):
                     return value
-                scope = self.scope
-                while scope is not self.deferred_parent:
-                    if scope is binding.scope:
-                        return value
-                    scope = scope.parent
             declaration = binding.storage_declaration
             if declaration is not binding:
                 guarded = type(value)(declaration, **{name: getattr(value, name) for name in value._fields})
@@ -1821,7 +1826,7 @@ class NativeLibraryMappings(NativeProtocolMappings):
     def stdlib_target(self, module, name):
         if module == "dataclasses" and name == "replace":
             return "pyjs.native.dataclasses", name
-        if module in {"datetime", "pathlib", "uuid"}:
+        if module in {"datetime", "pathlib", "uuid", "random"}:
             # Missing names remain unsupported when reached. Falling back to
             # host source can mix incompatible host and native representations.
             return ("pyjs.native." + module, name) if name != "" else None

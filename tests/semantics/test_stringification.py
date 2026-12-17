@@ -301,6 +301,8 @@ def test_str_and_repr_dunder_dispatch_is_preserved_in_javascript():
             print(label)
         """,
         """
+        import { print_value as $print_value } from './pyjs.python.js';
+
         export class Label {
 
             constructor(value) {
@@ -321,7 +323,7 @@ def test_str_and_repr_dunder_dispatch_is_preserved_in_javascript():
             var text = label.__str__();
             var debug = label.__repr__();
             var formatted = label.__str__()+' / '+label.__repr__();
-            console.log(label.__str__());
+            console.log($print_value(label));
         }
         """,
     )

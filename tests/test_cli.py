@@ -279,6 +279,21 @@ def test_source_mode_prints_javascript_without_running_node(monkeypatch, capsys)
     assert "===== " not in output
 
 
+@pytest.mark.parametrize("mode", ["--src", "--src-all"])
+def test_source_inspection_accepts_both_hosts_without_changing_execution(mode, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "Node", lambda: pytest.fail("Node should not run"))
+    browser = "from pyjs.web.dom import window; print(window.prompt('Name'))"
+    for source, expected in ((browser, "window.prompt("), ("print(input())", "read_line")):
+        assert main([mode, "-c", source]) == 0
+        output = capsys.readouterr()
+        assert expected in output.out
+        assert output.err == ""
+    assert main(["-c", browser]) == 2
+    assert "window requires the browser host" in capsys.readouterr().err
+    assert main([mode, "-c", "print(missing)"]) == 2
+    assert "PYJS1001" in capsys.readouterr().err
+
+
 def test_command_string_supports_module_imports(capsys):
     assert (
         main(
@@ -389,7 +404,7 @@ def test_command_string_formats_python_syntax_errors_the_same_way(capsys):
 
 
 def test_verbose_compilation_error_includes_traceback(monkeypatch, capsys):
-    def fail(program):
+    def fail(program, *, source_only):
         raise ValueError("bad source")
 
     monkeypatch.setattr(cli, "_compile_direct", fail)
@@ -438,7 +453,7 @@ def test_verbose_json_public_diagnostic_includes_compiler_traceback(capsys):
 
 
 def test_internal_compilation_error_does_not_print_argument_usage(monkeypatch, capsys):
-    def fail(program):
+    def fail(program, *, source_only):
         raise ValueError("bad source")
 
     monkeypatch.setattr(cli, "_compile_direct", fail)
@@ -481,7 +496,7 @@ def test_internal_compilation_error_never_has_an_empty_message(
     monkeypatch,
     capsys,
 ):
-    def fail(program):
+    def fail(program, *, source_only):
         raise AssertionError
 
     monkeypatch.setattr(cli, "_compile_direct", fail)
@@ -494,7 +509,7 @@ def test_internal_compilation_error_never_has_an_empty_message(
 
 
 def test_json_compilation_error_is_structured(monkeypatch, capsys):
-    def fail(program):
+    def fail(program, *, source_only):
         raise ValueError("bad source")
 
     monkeypatch.setattr(cli, "_compile_direct", fail)

@@ -62,7 +62,7 @@ def test_django_fetch_transport_reads_the_document_csrf_token():
         from pyjs.server.django import DjangoFetchTransport
 
         def main():
-            print(DjangoFetchTransport().request_headers())
+            return DjangoFetchTransport().request_headers()
         ''',
         {
             "pyjs.server.transport": '''
@@ -99,7 +99,7 @@ def test_django_fetch_transport_reads_the_document_csrf_token():
                 import { DjangoFetchTransport } from './pyjs.server.django.transport.js';
 
                 export function main() {
-                    console.log(new DjangoFetchTransport().request_headers());
+                    return new DjangoFetchTransport().request_headers();
                 }
             ''',
         },

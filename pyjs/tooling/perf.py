@@ -113,14 +113,14 @@ def _benchmark_async(function, *, loops, samples, warmups, output) -> Benchmark:
     return Benchmark(loops, values)
 
 
-def javascript_benchmark(source: str, *, is_async: bool, loops, samples: int, warmups: int) -> str:
+def javascript_benchmark(source: str, *, is_async: bool, loops, samples: int, warmups: int, entry="main") -> str:
     loops_source = "null" if loops is None else str(loops)
     await_source = "await " if is_async else ""
     return (
         source
         + f"""
 const __pyjsPerf__ = async () => {{
-  const call = __pyjsEntry__.main;
+  const call = __pyjsEntry__.{entry};
   const output = console.log;
   console.log = () => {{}};
   let blackhole;

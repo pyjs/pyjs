@@ -63,6 +63,7 @@ class SourceCompilation:
     elapsed: float
     filename: str
     source_map: SourceMap
+    terminal_input: bool = False
 
     def close(self) -> None:
         self.analysis.close()
@@ -92,6 +93,8 @@ def compile_source(
     filename: str = "_pyjs_source_.py",
     module_name: str | None = None,
     wrap: bool | None = None,
+    entry_point: str = "main",
+    script_launcher: bool = False,
     include_css: bool = False,
     extensions: tuple[CompilationExtension, ...] = (),
 ) -> SourceCompilation:
@@ -101,6 +104,7 @@ def compile_source(
         source,
         filename,
         wrap,
+        entry_point,
     )
     module = analysis_source.create_module(
         source,
@@ -110,9 +114,12 @@ def compile_source(
         simple_wrapper=simple_wrapper,
     )
     module.__pyjs_original_source__ = original_source
-    configure_js(module.main, enabled=True)
+    entry = getattr(module, entry_point)
+    configure_js(entry, enabled=True)
+    if script_launcher:
+        configure_js(module.main, enabled=True)
     package, source_maps, entry_point, css = prepare_bundle_with_source_maps(
-        module.main,
+        entry,
         bundle_import,
         lambda name: f"__export_js__.{name} = {name};",
         include_main=True,

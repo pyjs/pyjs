@@ -1710,6 +1710,7 @@ def inline_call_arguments(
     arg_representations=None,
     arg_item_representations=None,
     arg_item_formats=None,
+    starred_sources=None,
 ) -> dict[str, object]:
     args_joined = ", ".join(arg_strs)
     args = {
@@ -1719,6 +1720,7 @@ def inline_call_arguments(
         "_arg_representations": list(arg_representations or ()),
         "_arg_item_representations": list(arg_item_representations or ()),
         "_arg_item_formats": list(arg_item_formats or ()),
+        "_starred_sources": starred_sources or {},
         "_keyword_strs": keyword_strs or {},
         "_args_joined": args_joined,
         "_args_suffix": f", {args_joined}" if args_joined else "",
@@ -1932,6 +1934,7 @@ class Class(Object):
         arg_representations=None,
         arg_item_representations=None,
         arg_item_formats=None,
+        starred_sources=None,
     ):
         implementation = own_js_metadata(self.py_cls, "implementation")
         rewrite = implementation.value if implementation is not None else None
@@ -1949,6 +1952,7 @@ class Class(Object):
                 arg_representations=arg_representations,
                 arg_item_representations=arg_item_representations,
                 arg_item_formats=arg_item_formats,
+                starred_sources=starred_sources,
                 rewrite=rewrite,
             )
         args = inline_call_arguments(
@@ -1962,6 +1966,7 @@ class Class(Object):
             arg_representations,
             arg_item_representations,
             arg_item_formats,
+            starred_sources,
         )
         return rewrite(**args)
 
@@ -3046,12 +3051,17 @@ class GenericClass(Object):
 class Function(Object):
     scope: FunctionScope
     field_flow = None
+    host_references = None
+    javascript_value_reference = False
 
-    def __init__(self, func: callable, container: Object):
+    def __init__(self, func: callable, container: Object, *, declaration=None):
         # staticmethod and classmethod descriptors do not expose __name__.
         named = func.__func__ if isinstance(func, (staticmethod, classmethod)) else func
         super().__init__(named.__name__, FunctionScope(container.scope), container)
         self.py_func = func
+        # A client replacement supplies the body but the original method
+        # remains the descriptor on the Python class.
+        self.py_declaration = func if declaration is None else declaration
         self.cls = container if isinstance(container, Class) else None
         if self.cls is not None:
             self.scope.add(self.cls.super, "super")
@@ -3142,6 +3152,7 @@ class Function(Object):
     def reset(self):
         self.is_analyzed = False
         self.field_flow = None
+        self.host_references = None
         self.signature_analyzed = False
         self.scope.names = {}
         if self.cls is not None:
@@ -3240,7 +3251,7 @@ class Function(Object):
         if client_partial is not None or module_obj.extensions:
             ast.fix_missing_locations(func_def)
 
-        func = cls(py_func if client_partial is not None else source_func, container)
+        func = cls(source_func, container, declaration=py_func)
         public = (
             py_func.__func__
             if isinstance(py_func, (staticmethod, classmethod))
@@ -3405,6 +3416,7 @@ class Function(Object):
         arg_representations=None,
         arg_item_representations=None,
         arg_item_formats=None,
+        starred_sources=None,
     ):
         implementation = own_js_metadata(self.py_func, "implementation")
         rewrite = rewrite or (
@@ -3422,6 +3434,7 @@ class Function(Object):
             arg_representations,
             arg_item_representations,
             arg_item_formats,
+            starred_sources,
         )
         if params := self.params:
             if self.is_method and self.params[0].arg == "self":
@@ -3451,6 +3464,7 @@ class DependencyError(Exception):
 
 class Instance(Object):
     field_guard: ast.Attribute | None = None
+    forward_scope: LocalScope | None = None
 
     def __init__(
         self,
@@ -3619,6 +3633,8 @@ class AsyncFunctionDef(ast.AsyncFunctionDef):
 
 
 class Call(ast.Call):
+    exact_protocols = ()
+
     def __init__(
         self,
         obj: Class | Function | UnionType,
@@ -3657,13 +3673,27 @@ class Call(ast.Call):
         self.dictionary_optional = dictionary_optional
         super().__init__(**kwargs)
 
+    def reversed_operands(self) -> tuple[ast.expr, ast.expr]:
+        # Reflected operators and membership evaluate the argument before
+        # the receiver. A forwarded helper takes the receiver as args[0],
+        # except for static methods where it survives only as an effect.
+        if isinstance(self.func, Attribute):
+            return self.args[0], self.func.value
+        forwarded = getattr(self, "forwarded_func", None)
+        if isinstance(forwarded, Attribute) and forwarded.obj.is_staticmethod:
+            return self.args[0], forwarded.value
+        return self.args[1], self.args[0]
+
 
 class UnpackItem(ast.expr):
     _fields = ()
 
-    def __init__(self, obj: Object, index: int, **kwargs):
+    def __init__(self, obj: Object, index: int, source: ast.expr, **kwargs):
         self.obj = obj
         self.index = index
+        # The enclosing UnpackAssignment owns and evaluates this expression.
+        # Keep a non-child reference for analyses that follow individual slots.
+        self.source = source
         super().__init__(**kwargs)
 
 
@@ -3738,6 +3768,15 @@ class StaticCast(ast.expr):
         self.obj = obj
         self.value = value
         super().__init__(**kwargs)
+
+
+class CheckedTarget(StaticCast):
+    _fields = ("value", "helper")
+
+    def __init__(self, value, helper, captured):
+        super().__init__(value.obj, value)
+        self.helper = helper
+        self.captured = captured
 
 
 class CheckedReceiver(StaticCast):

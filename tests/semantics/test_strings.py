@@ -260,7 +260,7 @@ def test_string_padding_has_explicit_lowering():
         import { justify_string as $justify_string } from './pyjs.python.js';
 
         export function main(value, width, fill) {
-            var zeroed = ((value,width)=>{const padding=width-Array.from(value).length;if(padding<=0)return value;const sign=/^[+-]/.test(value)?value[0]:'';const digits=sign?value.slice(1):value;return sign+'0'.repeat(padding)+digits;})(value,width);
+            var zeroed = $justify_string(value,width,'0','zero');
             var left = $justify_string(value,width,' ','left');
             var right = $justify_string(value,width,fill,'right');
             var centered = $justify_string(value,width,fill,'center');
@@ -337,7 +337,7 @@ def test_ord_and_chr_match_python_unicode_and_failure_semantics():
     )
 
 
-def test_ord_and_chr_have_explicit_inline_lowering():
+def test_ord_and_chr_use_shared_runtime_helpers():
     at(
         """\
         def main(character: str, codepoint: int):
@@ -346,13 +346,15 @@ def test_ord_and_chr_have_explicit_inline_lowering():
         """,
         """
         def main(character: str, codepoint: int) -> None:
-            value: int = ord(character)
-            text: str = chr(codepoint)
+            value: int = $character_code(character)
+            text: str = $character_from_code(codepoint)
         """,
         """
+        import { character_code as $character_code, character_from_code as $character_from_code } from './pyjs.python.js';
+
         export function main(character, codepoint) {
-            var value = ((characters)=>{if(characters.length!==1)throw new TypeError(`ord() expected a character, but string of length ${characters.length} found`);return characters[0].codePointAt(0);})(Array.from(character));
-            var text = ((value)=>{if(value<0||value>0x10ffff)throw new RangeError('chr() arg not in range(0x110000)');return String.fromCodePoint(value);})(codepoint);
+            var value = $character_code(character);
+            var text = $character_from_code(codepoint);
         }
         """,
     )

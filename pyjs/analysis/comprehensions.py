@@ -17,30 +17,17 @@ from pyjs.analysis.ir import (
     Suspend,
 )
 from pyjs.analysis.objects import Attribute, Call, CallableClass, Dict, List, Name, Set
-from pyjs.analysis.type_relations import same_analyzer_type
 from pyjs.analysis.value_representation import (
     analyzed_representation,
     apply_representation,
     compound_representation,
-    representations_conflict,
     set_analyzed_representation,
 )
 
 
 def lower(visitor, analyzed, source, *, retain=None, unpack=None):
     lazy = isinstance(analyzed, ast.GeneratorExp)
-    bindings = {}
-    for generator in analyzed.generators:
-        for target in ast.walk(generator.target):
-            if isinstance(target, ast.Name):
-                layout = analyzed_value_type(target), analyzed_representation(target)
-                previous = bindings.get(target.id)
-                if previous is not None and (not same_analyzer_type(previous[0], layout[0])
-                                             or representations_conflict((previous, layout))):
-                    visitor.fail(source, DiagnosticCode.UNSUPPORTED_SYNTAX,
-                                 "comprehension targets cannot change type or representation",
-                                 help="Use distinct loop-variable names for different item types.")
-                bindings[target.id] = layout
+    bindings = visitor.comprehension_bindings(analyzed, source)
     ir = FunctionIR()
     ir.reserved_names.update(
         value.id if isinstance(value, ast.Name) else value.arg

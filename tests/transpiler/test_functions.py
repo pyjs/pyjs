@@ -303,7 +303,7 @@ def test_abstract_iterable_loop_selects_mapping_keys_at_acquisition():
 
 
 @pytest.mark.parametrize("handler, emitted", [
-    ("self.show_message()", "this.show_message();"),
+    ("self.show_message()", "this.show_message();\n                return null;"),
     ("return self.show_message()", "return this.show_message();"),
 ])
 def test_event_registration_does_not_depend_on_handler_body(handler, emitted):
@@ -581,6 +581,7 @@ def test_infer_implicit_none_fallthrough():
             if (flag) {
                 return 1;
             }
+            return null;
         }
 
         export function main() {
@@ -673,6 +674,36 @@ def test_immediately_invoked_lambdas_remain_callable_values():
         }
         """,
     )
+
+
+def test_lambda_default_captures_the_previous_binding_and_accepts_an_override():
+    at("""
+        def main():
+            earlier = 42
+            read = lambda value=earlier: value
+            earlier = 0
+            first = read()
+            second = read(1)
+    """, """
+        def main() -> None:
+            earlier: int = 42
+            read: Callable[[object], object] = lambda value=earlier: value
+            earlier = 0
+            first: object = read()
+            second: object = read(1)
+    """, """
+        export function main() {
+            var earlier = 42;
+            var read = (($default0) => (...$args) => {
+                if ($args.length > 1) throw new globalThis.TypeError('Invalid positional count');
+                let value = $args.length > 0 ? $args[0] : $default0;
+                return value;
+            })(earlier);
+            earlier = 0;
+            var first = read();
+            var second = read(1);
+        }
+    """)
 
 
 def test_instances_dispatch_calls_through_their_call_method():
@@ -787,6 +818,7 @@ def test_javascript_reserved_words_are_escaped_only_for_bindings():
             default(value) {
                 return value;
             }
+            static get $pyjsName() { return 'static'; }
         }
 
         export function main() {
@@ -1236,6 +1268,7 @@ def test_overloads_do_not_match_positional_only_parameters_by_keyword():
         """
         export function select({ $0: value=null, ...$named} = {}) {
             var named = new Map(Object.entries($named));
+            return null;
         }
 
         export function main() {
@@ -2050,6 +2083,8 @@ def test_annotated_returns_infer_empty_container_types():
             print(empty_values().[list__str]__len__!(), empty_mapping().[dict__str_int]__len__!(), empty_coordinates().[tuple__int__variadic]__len__!(), empty_set().[set__int]__len__!(), optional_values(True))
         """,
         """
+        import { print_value as $print_value, write_print as $write_print } from './pyjs.python.js';
+
         export function empty_values() {
             return [];
         }
@@ -2074,7 +2109,7 @@ def test_annotated_returns_infer_empty_container_types():
         }
 
         export function main() {
-            console.log(empty_values().length, empty_mapping().size, empty_coordinates().length, empty_set().size, ((value)=>value===null?'None':value)(optional_values(true)));
+            $write_print([[empty_values().length, null], [empty_mapping().size, null], [empty_coordinates().length, null], [empty_set().size, null], [optional_values(true), $print_value]], {});
         }
         """,
     )
@@ -2206,6 +2241,7 @@ def test_optional_return_narrows_after_none_guard_returns():
             if (found) {
                 return new State();
             }
+            return null;
         }
 
         export function main() {
@@ -2280,6 +2316,7 @@ def test_callable_parameter_can_be_invoked_in_lambda():
 
         export function bind(target, callback, value) {
             target.add('click', (event) => callback(value));
+            return null;
         }
 
         export function main() {
@@ -3010,7 +3047,7 @@ def test_inline_calls_bind_method_receivers_in_positional_and_keyword_arguments(
             var formatter = new Formatter();
             var positional = formatter.label.bind(formatter);
             var keyword = formatter.label.bind(formatter);
-            console.log(positional(1), keyword(2));
+            console.log([positional(1), keyword(2)].join(' '));
         }
         """,
     )
@@ -3687,6 +3724,7 @@ def test_overloads_select_result_types_from_argument_types():
         """,
         """
         export function convert(value) {
+            return null;
         }
 
         export function main() {
@@ -3726,6 +3764,7 @@ def test_generic_overloads_infer_default_result_types():
         """,
         """
         export function take(values, { default: $$default=null} = {}) {
+            return null;
         }
 
         export function main(values) {

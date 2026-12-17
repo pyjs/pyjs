@@ -3,7 +3,12 @@
 import ast
 import builtins
 
-from pyjs.analysis.analyzer import BUILTINS, analyzed_value_object, analyzed_value_type
+from pyjs.analysis.analyzer import (
+    BUILTINS,
+    analyzed_value_object,
+    analyzed_value_type,
+    implied_conditions,
+)
 from pyjs.analysis.diagnostics import DiagnosticCode
 from pyjs.analysis.iterable_protocol import is_abstract_iterable, is_abstract_iterator
 from pyjs.analysis.objects import (
@@ -116,15 +121,11 @@ def analyze(visitor, node, query):
 
 def integer_proofs(visitor, test, when_true):
     """Exact-int proofs on paths where every selected boolean term holds."""
-    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
-        yield from integer_proofs(visitor, test.operand, not when_true)
-    elif isinstance(test, ast.BoolOp):
-        if isinstance(test.op, ast.And) == when_true:
-            for term in test.values:
-                yield from integer_proofs(visitor, term, when_true)
-    elif isinstance(test, ast.Compare) and (query := operands(visitor, test)) is not None:
+    for term, outcome in implied_conditions(test, when_true):
+        if not isinstance(term, ast.Compare) or (query := operands(visitor, term)) is None:
+            continue
         source, target, negate = query
-        if (when_true != negate and isinstance(source, (ast.Name, ast.Attribute))
+        if (outcome != negate and isinstance(source, (ast.Name, ast.Attribute))
                 and analyzed_value_object(target) is BUILTINS.search("int")):
             yield ast.unparse(source)
 

@@ -142,7 +142,7 @@ def test_request_result_preserves_indexeddb_operation_result_types():
         import { request_result } from './pyjs.web.indexeddb.js';
 
         export async function main(factory, store) {
-            var cleared = await request_result(store.clear());
+            var cleared = (await request_result(store.clear()), null);
             var count = await request_result(store.count());
             await request_result(store.delete('one'));
             await request_result(factory.deleteDatabase('notes'));

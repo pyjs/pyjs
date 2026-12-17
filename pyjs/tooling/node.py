@@ -158,6 +158,9 @@ class Node:
     def run_module(self, source: str) -> subprocess.CompletedProcess[str]:
         return self._run_module(source)
 
+    def run_interactive(self, source: str) -> subprocess.CompletedProcess[str]:
+        return self._run_module(source, capture=False)
+
     def check_module(self, source: str) -> subprocess.CompletedProcess[str]:
         return self._run_module(source, "--check")
 
@@ -165,6 +168,7 @@ class Node:
         self,
         source: str,
         *options: str,
+        capture: bool = True,
     ) -> subprocess.CompletedProcess[str]:
         self.ensure()
         with tempfile.TemporaryDirectory(prefix="pyjs-node-") as temporary:
@@ -173,7 +177,7 @@ class Node:
             return self.runner.run(
                 [self.executable, *options, module],
                 environment=self.environment(),
-                capture_output=True,
+                capture_output=capture,
                 check=False,
             )
 

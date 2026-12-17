@@ -72,6 +72,7 @@ class JSDecoration:
     runtime_dunders: tuple[int | str, tuple[str, ...]] | None = None
     dictionary: bool | None = None
     runtime_type: type | None = None
+    host: Literal["node", "browser"] | None = None
 
     @property
     def kind(self) -> str:
@@ -829,6 +830,7 @@ def _validate_inline_references(target):
         "_arg_representations",
         "_arg_item_representations",
         "_arg_item_formats",
+        "_starred_sources",
         "_keyword_strs",
         "_args_joined",
         "_args_suffix",

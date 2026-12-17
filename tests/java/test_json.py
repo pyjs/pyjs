@@ -1,10 +1,11 @@
+import importlib
 import json
 import subprocess
 
 import pytest
 
+from pyjs.java import double_to_string, transpile_jvm
 from pyjs.java import json as java_json
-from pyjs.java import transpile_jvm
 from pyjs.java.json import JSONReader, quote
 from tests.java.test_context_managers import assert_text_matches_python
 from tests.java.test_exceptions import assert_compiles_to_android_dex, run_jvm
@@ -37,6 +38,14 @@ INVALID = [
     '"\x1f"', '"\\u00/0"', '"\\u00:0"', '"\\u00@0"', '"\\u00G0"',
     '"\\u00`0"', '"\\u00g0"', '"\\u', '"\\u1', '"\\u12', '"\\u123',
 ]
+
+
+def test_host_double_formatting_after_jvm_math_import():
+    importlib.import_module("pyjs.java.math")
+    assert double_to_string(-0.0) == "-0.0"
+    assert double_to_string(1.25) == "1.25"
+    with pytest.raises(ValueError, match="non-finite"):
+        double_to_string(float("inf"))
 
 
 @pytest.mark.parametrize("value", STRINGS)
