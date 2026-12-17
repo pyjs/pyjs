@@ -56,6 +56,9 @@ class TypeWriter(_Unparser):
     def visit_StaticCast(self, node):
         self.traverse(node.value)
 
+    def visit_CheckedTarget(self, node):
+        self.write(f"$read_target({node.value.id})")
+
     def visit_CheckedReceiver(self, node):
         self.write("$require_receiver(")
         self.traverse(node.value)

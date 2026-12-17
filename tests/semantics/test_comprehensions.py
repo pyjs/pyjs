@@ -37,6 +37,54 @@ def test_forward_lookup_keeps_the_previous_item_and_evaluates_the_source_once():
     ''')
 
 
+def test_forward_lookup_distinguishes_missing_targets_from_assigned_none():
+    assert_semantics('''
+        later = 42
+        try:
+            print([later for i in [0, 1] if i == 0 or later != 42
+                   if i > 0 for later in [42]])
+        except UnboundLocalError as error:
+            print(str(error))
+        print(later)
+        values: list[str | None] = [None]
+        print([later for i in [0, 1] if i == 0 or later is None for later in values])
+        try:
+            print(list(later for i in [0, 1] if i == 0 or later is None
+                       for later in (values if i else [])))
+        except NameError as error:
+            print(str(error))
+    ''')
+
+
+def test_forward_lookup_checks_captures_when_invoked():
+    assert_semantics('''
+        try:
+            print([key for i in [0, 1] if i == 0 or (lambda: later)() != 42
+                   if i > 0 for key, later in [(1, 42)]])
+        except UnboundLocalError:
+            print("local")
+        except NameError as error:
+            print(str(error))
+    ''')
+
+
+def test_forward_lookup_keeps_separate_cells_across_scopes_and_unpacking():
+    assert_semantics('''
+        print([i for i in [0, 1] if i == 0 or later == 2
+               if [later for j in [0, 1] if j == 0 or later == 3 for later in [3]]
+               for later in [2]])
+        try:
+            print([i for i in [0, 1] if i == 0 or (key == 3 and later == 2)
+                   for key in [3] if i > 0 for later in [2]])
+        except UnboundLocalError as error:
+            print(str(error))
+        try:
+            print({i: later for i in [1] if later for _, (later, _) in [(0, (2, 3))]})
+        except UnboundLocalError as error:
+            print(str(error))
+    ''')
+
+
 def test_forward_lookup_keeps_nested_sources_in_their_own_scope():
     assert_semantics('''
         from pyjs import js

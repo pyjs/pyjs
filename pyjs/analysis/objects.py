@@ -3463,6 +3463,7 @@ class DependencyError(Exception):
 
 class Instance(Object):
     field_guard: ast.Attribute | None = None
+    forward_scope: LocalScope | None = None
 
     def __init__(
         self,
@@ -3766,6 +3767,15 @@ class StaticCast(ast.expr):
         self.obj = obj
         self.value = value
         super().__init__(**kwargs)
+
+
+class CheckedTarget(StaticCast):
+    _fields = ("value", "helper")
+
+    def __init__(self, value, helper, captured):
+        super().__init__(value.obj, value)
+        self.helper = helper
+        self.captured = captured
 
 
 class CheckedReceiver(StaticCast):

@@ -1379,6 +1379,13 @@ class Transpiler(_Unparser):
     def visit_StaticCast(self, node):
         self.traverse(node.value)
 
+    def visit_CheckedTarget(self, node):
+        name = node.value.id
+        self.traverse(node.helper)
+        self.write("(")
+        self.traverse(node.value)
+        self.write(f", $missing${name}, {name!r}, {'true' if node.captured else 'false'})")
+
     def visit_CheckedReceiver(self, node):
         self.traverse(node.helper)
         self.write("(")
@@ -2965,8 +2972,15 @@ class Transpiler(_Unparser):
         if shared:
             # Closures see the same cell across iterations. Repeated targets
             # also read that cell in the inner source, e.g. for x in [x].
+            for name in sorted(node.forward_targets):
+                self.write(f"const $missing${name}={{}};")
             self.write("let ")
-            self.interleave(lambda: self.write(","), self.traverse, bindings.values())
+            for index, (name, target) in enumerate(bindings.items()):
+                if index:
+                    self.write(",")
+                self.traverse(target)
+                if name in node.forward_targets:
+                    self.write(f"=$missing${name}")
             self.write(";")
         condition_counts = []
         for index, generator in enumerate(node.generators):

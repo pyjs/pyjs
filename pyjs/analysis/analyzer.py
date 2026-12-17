@@ -2599,6 +2599,7 @@ class ComprehensionScope(LocalScope):
         self.expression = expression
         self.resolve = resolve
         self.shared = set()
+        self.forward_targets = set()
 
     def search(self, name):
         if name not in self.names and self.resolve is not None:
@@ -15321,6 +15322,7 @@ class InferenceVisitor(ast.NodeVisitor):
     def finish_comprehension(self, node, result, scope):
         result.scope = self.scope
         result.shared_target = bool(scope.shared)
+        result.forward_targets = scope.forward_targets
         if scope.shared:
             self.comprehension_bindings(result, node, scope.shared)
 
@@ -15577,10 +15579,12 @@ class InferenceVisitor(ast.NodeVisitor):
                         reader = project_filters(reader, generator.ifs, unavailable, *proofs[step])
                 protocol = projected_protocol(later, reader)
                 comprehension_scope.shared.add(name)
+                comprehension_scope.forward_targets.add(name)
                 # Unpacking must not install siblings before the real write.
                 projection = visitor.child_visitor(LocalScope(comprehension_scope))
                 bind(projection, later, protocol)
-                comprehension_scope.add(projection.scope.names[name])
+                declaration = comprehension_scope.add(projection.scope.names[name])
+                declaration.forward_scope = comprehension_scope
 
         visitor.scope = comprehension_scope = ComprehensionScope(self.scope, node, resolve)
         if isinstance(node, ast.GeneratorExp):
@@ -17695,6 +17699,27 @@ class JavaScriptInferenceVisitor(InferenceVisitor):
     """JavaScript analysis policy."""
 
     numeric_domains = frozenset({"portable", "wgsl", "javascript"})
+
+    def visit_Name(self, node):
+        value = super().visit_Name(node)
+        if not isinstance(value.obj, Instance):
+            return value
+        owner = value.obj.storage_declaration.forward_scope
+        if owner is None or not isinstance(node.ctx, ast.Load):
+            return value
+        # Eager nested comprehensions run in the same Python frame. A
+        # lambda or nested generator instead reads the target as a free cell.
+        scope = self.scope
+        captured = False
+        while scope is not owner:
+            if isinstance(scope, LambdaScope) or (
+                isinstance(scope, ComprehensionScope) and isinstance(scope.expression, ast.GeneratorExp)
+            ):
+                captured = True
+                break
+            scope = scope.parent
+        check = resolve_imported(python_builtins.read_comprehension_target, self.module)
+        return CheckedTarget(value, Name(check, runtime_dependency=check), captured)
 
     def dispatch_dunder_call(self, builtin, method_name, args, keywords):
         result = super().dispatch_dunder_call(builtin, method_name, args, keywords)

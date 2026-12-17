@@ -1,4 +1,5 @@
 import ast
+import builtins
 from collections.abc import Callable, Iterable, Iterator
 from functools import partial
 from typing import Self, overload
@@ -1642,6 +1643,39 @@ class _AttributeError(_Exception):
 def require_receiver(value: object, name: str) -> object:
     if value is None:
         raise AttributeError("'NoneType' object has no attribute '" + name + "'")
+    return value
+
+
+@js
+class NameError(Exception):
+    pass
+
+
+@js
+class UnboundLocalError(NameError):
+    pass
+
+
+@js.runtime(NameError)
+class _NameError(_Exception):
+    pass
+
+
+@js.runtime(UnboundLocalError)
+class _UnboundLocalError(_NameError):
+    pass
+
+
+@js
+def read_comprehension_target(value: object, missing: object, name: str, captured: bool) -> object:
+    if value is missing:
+        if captured:
+            raise NameError(
+                "cannot access free variable '" + name + "' where it is not associated with a value in enclosing scope"
+            )
+        raise UnboundLocalError(
+            "cannot access local variable '" + name + "' where it is not associated with a value"
+        )
     return value
 
 
@@ -4107,7 +4141,7 @@ def iterable_source(value, value_type, *, allow_none=False):
     ):
         try:
             iterator = value_type.find("__iter__")
-        except NameError:
+        except builtins.NameError:
             pass
         else:
             if iterator.inline_decorator is not None:

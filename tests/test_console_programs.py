@@ -1194,6 +1194,31 @@ def test_deferred_local_observes_replacement_and_its_host(tmp_path, capture, inv
         assert "second>" not in web.javascript
 
 
+@pytest.mark.parametrize("skip, guard, output", [
+    ("if i > 0", "i == 0", b"missing\nnext>a\n"),
+    ("", "i == 0", b"value>value>2\nnext>c\n"),
+    ("if i > 0", "i <= 1", b"value>1\nnext>b\n"),
+])
+def test_forward_comprehension_checks_the_read_before_consuming_input(tmp_path, skip, guard, output):
+    script = tmp_path / "forward.py"
+    script.write_text(dedent(f"""\
+        def main() -> None:
+            try:
+                items = [later for i in [0, 1] if {guard} or later != "stop"
+                         {skip} for later in [input("value>")]]
+                print(len(items))
+            except Exception:
+                print("missing")
+            print(input("next>"))
+
+        if __name__ == "__main__":
+            main()
+    """))
+    for argv in ([sys.executable, str(script)], command("js", str(script))):
+        result = run(argv, b"a\nb\nc\n")
+        assert (result.returncode, result.stdout.replace(b"\r\n", b"\n"), result.stderr) == (0, output, b"")
+
+
 @pytest.mark.parametrize("guard", [
     "if isinstance(item, First)",
     "for skip in [False] if not (skip or isinstance(item, Second))",
