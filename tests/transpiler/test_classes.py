@@ -3361,6 +3361,7 @@ def test_custom_element_initializer_preserves_annotated_constructor_field():
                 if (this.controller != null) {
                     this.controller.abort();
                 }
+                return null;
             }
         }
         customElements.define('pyjs-layout', Layout)
@@ -3452,6 +3453,7 @@ def test_subclass_initializer_preserves_base_constructor_field():
                 if (this.controller != null) {
                     this.controller.abort();
                 }
+                return null;
             }
         }
         customElements.define('pyjs-layout', Layout)

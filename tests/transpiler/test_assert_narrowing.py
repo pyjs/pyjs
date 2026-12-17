@@ -107,10 +107,10 @@ def test_none_assertion_leaves_convert_truth_without_removing_calls():
         }
 
         export function main(present, events) {
-            if (!(present || Boolean(mark(events)))) {
+            if (!(present || Boolean((mark(events), null)))) {
                 throw new $AssertionError("");
             }
-            if (!(present ? Boolean(null) : Boolean(mark(events)))) {
+            if (!(present ? Boolean(null) : Boolean((mark(events), null)))) {
                 throw new $AssertionError("");
             }
         }

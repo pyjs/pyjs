@@ -1024,7 +1024,110 @@ def test_lambda_defaults_distinguish_omission_from_supplied_none():
         pair = lambda first, /, second=2, third=3, *, last=4: [first, second, third, last]
         value = nothing()
         print(read(value) is None, read(value) == None, read(value) is value)
+        print(read(value) == value, value == read(value), read(None) == value)
+        print([read(value)] == [value], read(value) in [value], value in [read(value)])
+        same = lambda x, *, flag=True: x == value
+        captured = lambda *, x=value: x
+        print(same(value), captured() == value, captured() == None)
         print(pair(1), pair(1, value), pair(1, *[value, None]))
+    ''')
+
+
+def test_none_results_survive_wider_return_types_and_await():
+    assert_semantics('''
+        import asyncio
+        from collections.abc import Callable
+        from pyjs import js
+
+        @js
+        def lookup(found: bool) -> str | None:
+            if found:
+                return "found"
+
+        @js
+        def stop() -> object:
+            return
+
+        @js
+        def action() -> None:
+            print("action")
+
+        @js
+        def invoke(cb: Callable[[], object]) -> object:
+            return cb()
+
+        @js
+        async def finish() -> None:
+            print("finish")
+
+        @js
+        async def main() -> None:
+            read = lambda value="default": value
+            print(lookup(False), read(lookup(True)), read(lookup(False)) == None)
+            print(read(stop()) == None, invoke(action) == None)
+            print(read(await finish()) == None, read())
+
+        asyncio.run(main())
+    ''')
+
+
+def test_none_results_from_properties_and_bound_callbacks_keep_python_equality():
+    assert_semantics('''
+        from pyjs import js
+
+        @js
+        class Base:
+            def show(self, value: int) -> None:
+                print("base")
+
+            @property
+            def current(self) -> None:
+                print("property")
+
+        @js
+        class Child(Base):
+            def show(self, value: int) -> None:
+                print("child", value)
+
+        @js
+        def check(item: Base) -> None:
+            recorded = list(map(item.show, [1, 2]))
+            print(recorded == [None, None], item.current == None)
+
+        check(Child())
+    ''')
+
+
+def test_none_result_through_wider_method_and_union_callback():
+    assert_semantics('''
+        from collections.abc import Callable
+        from pyjs import js
+
+        @js
+        class Base:
+            def read(self) -> str | None:
+                return "text"
+
+        @js
+        class Empty(Base):
+            def read(self) -> None:
+                print("empty")
+
+        @js
+        class Other:
+            def read(self) -> None:
+                print("other")
+
+        @js
+        def invoke(cb: Callable[[], object]) -> object:
+            return cb()
+
+        @js
+        def check(item: Base, source: Base | Other) -> None:
+            print(item.read() == None, invoke(source.read) == None)
+
+        check(Empty(), Other())
+        check(Base(), Base())
     ''')
 
 
@@ -1051,6 +1154,15 @@ def test_lambda_defaults_check_dynamic_argument_counts_before_the_body():
         except TypeError:
             print("too many")
         print(read(*[]), read(*[3]))
+        shadow = lambda TypeError=0: TypeError
+        try:
+            print(shadow(*[1, 2]))
+        except TypeError:
+            print("caught")
+        try:
+            invoke(lambda x, *, TypeError=1: print("body"))
+        except TypeError:
+            print("missing")
     ''')
 
 

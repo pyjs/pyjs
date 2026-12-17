@@ -3247,7 +3247,7 @@ class InferenceVisitor(ast.NodeVisitor):
             apply_representation(call.value_obj, representation)
         return call
 
-    def function_reference(self, function: Function, node: ast.AST):
+    def function_reference(self, function: Function, node: ast.AST, *, variants=()):
         if node is self.direct_call_target:
             return None
         target = self.direct_call_target
@@ -6255,7 +6255,7 @@ class InferenceVisitor(ast.NodeVisitor):
             if not union_functions and attr.is_method and isinstance(value_obj, Instance):
                 owner = self.exact_receiver(node.value, value_obj.cls)
                 attribute.exact_receiver = owner is not None and owner.find_attrs(node.attr) is attr
-            runtime_dependency = self.function_reference(attr, node)
+            runtime_dependency = self.function_reference(attr, node, variants=union_functions)
             if runtime_dependency is not None:
                 return RuntimeFunctionReference(
                     attr,
@@ -17752,7 +17752,12 @@ class JavaScriptInferenceVisitor(InferenceVisitor):
             result.runtime_protocols = (*result.runtime_protocols, *protocols)
         return result
 
-    def function_reference(self, function, node):
+    def function_reference(self, function, node, *, variants=()):
+        # A callback or a union call can observe a void result through
+        # a wider signature. The first declaration need not be the callee.
+        if variants or node is not self.direct_call_target:
+            for target in variants or (function,):
+                target.javascript_value_reference = True
         # Inlining can erase the original target. Diagnose only when a call
         # or protocol reaches the enclosing function from this entry point.
         if host := own_js_metadata(function.py_func, "host"):

@@ -1250,6 +1250,9 @@ def test_lambda_supplied_none_does_not_consume_an_extra_line(tmp_path):
             print(read())
             if read(nothing()) is not None:
                 print(input("extra>"))
+            value = print("marker")
+            if read(value) != value:
+                print(input("extra>"))
             print(input("next>"))
 
         if __name__ == "__main__":
@@ -1257,7 +1260,9 @@ def test_lambda_supplied_none_does_not_consume_an_extra_line(tmp_path):
     """))
     for argv in ([sys.executable, str(script)], command("js", str(script))):
         result = run(argv, b"a\nb\n")
-        assert (result.returncode, result.stdout.splitlines(), result.stderr) == (0, [b"default", b"ran", b"next>a"], b"")
+        assert (result.returncode, result.stdout.splitlines(), result.stderr) == (
+            0, [b"default", b"ran", b"marker", b"next>a"], b"",
+        )
 
 
 def test_forward_comprehension_default_fails_before_saving_or_consuming_input(tmp_path):

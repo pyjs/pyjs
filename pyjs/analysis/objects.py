@@ -3052,6 +3052,7 @@ class Function(Object):
     scope: FunctionScope
     field_flow = None
     host_references = None
+    javascript_value_reference = False
 
     def __init__(self, func: callable, container: Object, *, declaration=None):
         # staticmethod and classmethod descriptors do not expose __name__.

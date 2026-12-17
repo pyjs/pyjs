@@ -949,6 +949,7 @@ class Transpiler(_Unparser):
         self.exception_stack = []
         self.loop_else_stack = []
         self.direct_call_target = None
+        self.discarded_expression = None
         self.comparison_bindings = {}
         self.awaited_comparisons = {}
         self.inline_bindings = {}
@@ -1485,6 +1486,9 @@ class Transpiler(_Unparser):
                 self.traverse(node.body)
                 if is_custom_element_init:
                     self.fill("return this;")
+                elif (self.needs_implicit_none(func)
+                      and body_can_fall_through(node.body, exception_sensitive=False)):
+                    self.fill("return null;")
         self.record_function_scope(func, node, generated_start)
         if is_custom_element_init and issubclass(func.cls.py_obj, CustomElement):
             self.generate_bind_method(func)
@@ -1702,9 +1706,44 @@ class Transpiler(_Unparser):
         previous = self.direct_call_target
         self.direct_call_target = node.func
         try:
-            self.visit_call(node)
+            with self.call_result(node):
+                self.visit_call(node)
         finally:
             self.direct_call_target = previous
+
+    def call_result(self, node):
+        # Builtin collection templates already discard the JS mutation result.
+        # Other void calls can produce undefined. Materialize None before reuse.
+        needs_none = (
+            node is not self.discarded_expression
+            and is_builtin_class(node.obj, "NoneType")
+            and not (isinstance(node, Call) and is_builtin_method(node.func.obj)
+                     and node.func.obj.inline_decorator)
+        )
+        return self.delimit_if("(", ", null)", needs_none)
+
+    @staticmethod
+    def needs_implicit_none(func):
+        if func.name == "__init__" or func.is_generator or func.is_property_setter:
+            return False
+        if is_builtin_class(func.return_type, "NoneType"):
+            if func.is_property or func.javascript_value_reference:
+                return True
+            # A bound callback can dispatch through an inherited declaration.
+            parent = func.cls.super if func.cls is not None else None
+            while parent is not None:
+                method = parent.find_attrs(func.name, search_bases=False)
+                if isinstance(method, Function) and (
+                    method.javascript_value_reference
+                    or (method.return_type is not None and not is_builtin_class(method.return_type, "NoneType"))
+                ):
+                    return True
+                parent = parent.super
+            return False
+        return any(
+            is_builtin_class(member, "NoneType") or is_builtin_class(member, "object")
+            for member in get_type_members(func.return_type)
+        )
 
     def literal_string_membership(self, node: Call) -> bool:
         if not (
@@ -2800,7 +2839,7 @@ class Transpiler(_Unparser):
             with self.block():
                 if node.obj.required_keywords:
                     # Callable[..., T] can erase the static arity check.
-                    self.fill("throw new TypeError('Missing required keyword-only argument');")
+                    self.fill("throw new globalThis.TypeError('Missing required keyword-only argument');")
                 else:
                     self.bind_lambda_arguments(args, names)
                     self.fill("return ")
@@ -2823,19 +2862,24 @@ class Transpiler(_Unparser):
         if not args.vararg:
             invalid.append(f"$args.length > {len(positional)}")
         if invalid:
-            self.fill(f"if ({' || '.join(invalid)}) throw new TypeError('Invalid positional count');")
+            self.fill(f"if ({' || '.join(invalid)}) throw new globalThis.TypeError('Invalid positional count');")
         for index, arg in enumerate(positional):
             value = f"$args[{index}]"
             if index >= required:
-                value = f"($args.length > {index} ? {value} : {names[index - required]})"
-            self.fill(f"let {javascript_identifier(arg.arg)} = {value} ?? null;")
+                value = f"$args.length > {index} ? {value} : {names[index - required]}"
+            self.fill(f"let {javascript_identifier(arg.arg)} = {value};")
         for arg, name in zip(args.kwonlyargs, names[len(args.defaults):], strict=True):
-            self.fill(f"let {javascript_identifier(arg.arg)} = {name} ?? null;")
+            self.fill(f"let {javascript_identifier(arg.arg)} = {name};")
 
     def visit_Expr(self, node: ast.Expr):
         self.fill()
         self.set_precedence(_Precedence.YIELD, node.value)
-        self.traverse(node.value)
+        previous = self.discarded_expression
+        self.discarded_expression = node.value
+        try:
+            self.traverse(node.value)
+        finally:
+            self.discarded_expression = previous
         self.write(";")
 
     def visit_IfExp(self, node: ast.IfExp):
@@ -3592,6 +3636,8 @@ class Transpiler(_Unparser):
         if node.value:
             self.write(" ")
             self.traverse(node.value)
+        elif self.needs_implicit_none(self.current_function):
+            self.write(" null")
         self.write(";")
 
     def visit_Tuple(self, node: ast.Tuple):
@@ -3599,7 +3645,7 @@ class Transpiler(_Unparser):
             self.interleave(lambda: self.write(", "), self.traverse, node.elts)
 
     def visit_Await(self, node: ast.Await):
-        with self.require_parens(_Precedence.AWAIT, node):
+        with self.call_result(node), self.require_parens(_Precedence.AWAIT, node):
             self.write("await ")
             self.set_precedence(_Precedence.ATOM, node.value)
             self.traverse(node.value)

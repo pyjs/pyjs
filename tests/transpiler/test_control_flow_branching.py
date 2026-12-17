@@ -1541,6 +1541,7 @@ def test_optional_identity_check_in_condition():
             if (found) {
                 return new Label();
             }
+            return null;
         }
 
         export function main() {
