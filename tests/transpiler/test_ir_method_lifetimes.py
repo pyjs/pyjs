@@ -1,10 +1,103 @@
 """Calls and accessors must summarize every reached implementation."""
 
+import ast
+
 import pytest
 
 from pyjs.analysis.ir import build_program_ir, validate_program_ir
 from pyjs.analysis.lifetime import LifetimeBoundary
 from tests.transpiler.test_ir import analyze_ir
+
+
+def test_composed_field_summary_is_available_on_the_ir_call():
+    with analyze_ir('''
+        class Item:
+            pass
+        class Holder:
+            def __init__(self):
+                self.item = Item()
+            def remember(self, item: Item) -> Item:
+                self.item = item
+                return item
+        def save(item: Item, owner: Holder) -> Item:
+            return owner.remember(item)
+        def main(item: Item) -> Item:
+            owner = Holder()
+            if isinstance(owner.item, Item):
+                return save(owner=owner, item=item)
+            return item
+    ''') as analysis:
+        validate_program_ir(build_program_ir(analysis.entry_point))
+        ir = analysis.entry_point.ir
+        call, = (node for block in ir.blocks for statement in block.body
+                 for node in ast.walk(statement)
+                 if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "save")
+        assert call.call_effects.writes == ((1, "item"),)
+        assert call.call_effects.retained == ((1, 0),)
+        assert call.call_effects.returned == 0
+        assert ir.lifetime.returned_parameters == {"item"}
+
+
+def test_exact_receiver_excludes_unrelated_retention_at_a_second_call_site():
+    with analyze_ir('''
+        from pyjs.native import gc_pin
+        class Base:
+            def publish(self, value: str) -> None:
+                pass
+        class Child(Base):
+            def publish(self, value: str) -> None:
+                gc_pin(value)
+        def main(safe: str, exposed: str) -> None:
+            base = Base()
+            alias = base
+            Child().publish(exposed)
+            alias.publish(safe)
+    ''') as analysis:
+        validate_program_ir(build_program_ir(analysis.entry_point))
+        assert analysis.entry_point.ir.lifetime.external_parameters == {"exposed"}
+
+
+def test_parent_returning_self_preserves_override_retention():
+    with analyze_ir('''
+        from pyjs.native import gc_pin
+        class Base:
+            def identity(self) -> "Base":
+                return self
+            def publish(self, value: str) -> None:
+                pass
+        class Child(Base):
+            def publish(self, value: str) -> None:
+                gc_pin(value)
+            def send(self, value: str) -> None:
+                alias = super().identity()
+                alias.publish(value)
+        def main(safe: str, exposed: str) -> None:
+            base = Base().identity()
+            base.publish(safe)
+            Child().send(exposed)
+    ''') as analysis:
+        validate_program_ir(build_program_ir(analysis.entry_point))
+        assert analysis.entry_point.ir.lifetime.external_parameters == {"exposed"}
+
+
+@pytest.mark.parametrize("receiver", ["holder", "cast(Holder, holder)"])
+def test_checked_receiver_preserves_native_lifetime_edges(receiver):
+    with analyze_ir(f'''
+        from typing import cast
+        from pyjs.native import gc_pin
+        class Holder:
+            def __init__(self, value: str):
+                self.value = value
+            def retain(self):
+                gc_pin(self)
+        def main(holder: Holder | None, value: str):
+            {receiver}.value = value
+            {receiver}.retain()
+    ''') as analysis:
+        validate_program_ir(build_program_ir(analysis.entry_point))
+        summary = analysis.entry_point.ir.lifetime
+        assert "holder" in summary.external_parameters
+        assert ("holder", "value") in summary.parameter_containment
 
 
 @pytest.mark.parametrize("annotation", ["", ": str"])
@@ -67,8 +160,9 @@ def test_property_override_and_effectful_operands_remain_visible(annotation):
         assert summary.external_parameters == {"holder", "value", "left", "right"}
 
 
-def test_method_on_call_result_includes_virtual_override_effects():
-    with analyze_ir('''
+@pytest.mark.parametrize("name", ["identity", "super"])
+def test_method_on_call_result_includes_virtual_override_effects(name):
+    with analyze_ir(f'''
         from pyjs.native import gc_pin
         class Base:
             def publish(self) -> None:
@@ -76,10 +170,10 @@ def test_method_on_call_result_includes_virtual_override_effects():
         class Child(Base):
             def publish(self) -> None:
                 gc_pin(self)
-        def identity(value: Base) -> Base:
+        def {name}(value: Base) -> Base:
             return value
         def expose(value: Base) -> None:
-            identity(value).publish()
+            {name}(value).publish()
         def main() -> None:
             expose(Child())
     ''') as analysis:

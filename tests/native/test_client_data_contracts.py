@@ -57,13 +57,7 @@ def test_replaced_receivers_keep_base_declarations_reachable(contract, tmp_path)
     assert result.native.returncode == 0, contract.failure(result.native.returncode)
 
 
-@pytest.mark.parametrize("contract", [
-    pytest.param(contract, id=name, marks=pytest.mark.xfail(
-        strict=True, raises=AssertionError,
-        reason="Existing LLVM stale-field dispatch selects the leaf instead of an inherited root method",
-    ) if name.startswith("replaced_") else ())
-    for name, contract in RECEIVER_DOMAIN_CONTRACTS.items()
-])
+@pytest.mark.parametrize("contract", RECEIVER_DOMAIN_CONTRACTS.values(), ids=RECEIVER_DOMAIN_CONTRACTS)
 def test_virtual_bindings_use_the_stored_receiver_domain(contract, tmp_path):
     result = LLVM().assert_matches_python(contract.source, directory=tmp_path)
     assert result.native.returncode == 0, contract.failure(result.native.returncode)

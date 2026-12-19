@@ -260,7 +260,7 @@ def test_narrowed_integer_load_rechecks_union_fields_and_explicit_property_casts
         def field(holder: First | Second) -> int:
             if isinstance(holder.value, int):
                 mutate(holder)
-                return holder.value + 1
+                return cast(int, holder.value) + 1
             return 0
         def prop(holder: Changing) -> int:
             if isinstance(holder.value, int):
@@ -801,6 +801,21 @@ def test_union_nullable_widening_json_and_boolean_selection(tmp_path, optimize):
             gc_collect()
             return text + str(choices)
     ''', directory=tmp_path, optimize=optimize, sanitizers=("address", "undefined"))
+    assert comparison.native.stderr == ""
+
+
+@pytest.mark.parametrize("optimize", [0, 2])
+def test_union_length_reports_actual_scalar_type(tmp_path, optimize):
+    comparison = LLVM().assert_matches_python('''
+        def size(value: int | str | float) -> str:
+            try:
+                return str(len(value))
+            except TypeError as error:
+                return str(error)
+
+        def main() -> str:
+            return size("雪") + size(True) + size(3) + size(0.5)
+    ''', directory=tmp_path, optimize=optimize)
     assert comparison.native.stderr == ""
 
 

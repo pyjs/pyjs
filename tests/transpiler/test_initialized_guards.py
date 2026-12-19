@@ -75,9 +75,10 @@ def test_call_receiver_early_exit_preserves_exact_lowering():
                 return self
         @js
         def main(holder: Holder) -> int:
-            if holder.current().value is None:
+            current = holder.current()
+            if current.value is None:
                 return 0
-            return holder.current().value + 1
+            return current.value + 1
         ''',
         '''
         class Holder:
@@ -89,9 +90,10 @@ def test_call_receiver_early_exit_preserves_exact_lowering():
                 return self
 
         def main(holder: Holder) -> int:
-            if holder.[Holder]current().value.[object]__is__!(None):
+            current: Holder = holder.[Holder]current()
+            if current.value.[object]__is__!(None):
                 return 0
-            return holder.[Holder]current().value.[int]__add__!(1)
+            return current.value.[int]__add__!(1)
         ''',
         '''
         export class Holder {
@@ -106,10 +108,11 @@ def test_call_receiver_early_exit_preserves_exact_lowering():
         }
 
         export function main(holder) {
-            if (holder.current().value == null) {
+            var current = holder.current();
+            if (current.value == null) {
                 return 0;
             }
-            return holder.current().value + 1;
+            return current.value + 1;
         }
         ''',
     )

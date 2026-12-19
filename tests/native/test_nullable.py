@@ -9,18 +9,70 @@ from pyjs.tooling.llvm import LLVM, LLVMRuntimeError
 from tests.backend_semantics import (
     CALL_GUARD_NARROWING_CONTRACT,
     EXITED_BRANCH_NARROWING_CONTRACT,
+    FIELD_FLOW_CONTRACT,
     INITIALIZED_GUARD_CONTRACT,
     INITIALIZED_ITERABLE_CONTRACT,
     INITIALIZED_NUMERIC_KIND_CONTRACT,
     INITIALIZED_RECEIVER_CONTRACT,
     INITIALIZED_TRUTH_GUARD_CONTRACT,
     INITIALIZED_UNPACK_CONTRACT,
+    NULLABLE_RECEIVER_CONTRACT,
     OPTIONAL_BRANCH_CONTRACT,
     OPTIONAL_FLOAT_CONTRACT,
     OPTIONAL_INTEGER_CONTRACT,
     OPTIONAL_OBJECT_CONTRACT,
     OPTIONAL_STRING_CONTRACT,
 )
+
+
+@pytest.mark.parametrize("contract", [FIELD_FLOW_CONTRACT, NULLABLE_RECEIVER_CONTRACT],
+                         ids=["alias", "optional"])
+@pytest.mark.parametrize("optimize", [0, 2])
+def test_field_access(optimize, contract):
+    result = LLVM().assert_matches_python(contract.source, optimize=optimize)
+    assert result.native.returncode == 0, contract.failure(result.native.returncode)
+
+
+@pytest.mark.parametrize("display", [
+    "{key: 1}", "{key}", "{(key,): 1}",
+    "{key: 'x', **{key: alias.text.upper()}}",
+    "{(key,): 'x', **{(key,): alias.text.upper()}}",
+    "{key, *[key if alias.text.upper() == 'HELLO' else key]}",
+    "{" + "key: 'x', " * 15 + "key: alias.text.upper()}",
+    "{" + "key, " * 30 + "key if alias.text.upper() == 'HELLO' else key}",
+], ids=["dict", "set", "tuple", "unpack", "tuple-unpack", "star", "large-dict", "large-set"])
+@pytest.mark.parametrize("optimize", [0, 2])
+def test_key_hash_can_mutate_a_guarded_field(display, optimize):
+    LLVM().assert_matches_python(f'''
+        class Box:
+            def __init__(self, text: str | None):
+                self.text = text
+
+        class Key:
+            def __init__(self, box: Box):
+                self.box = box
+
+            def __hash__(self) -> int:
+                self.box.text = None
+                return 1
+
+            def __eq__(self, other: 'Key') -> bool:
+                return self is other
+
+        def main() -> int:
+            box = Box("hello")
+            alias = box
+            key = Key(box)
+            if box.text is not None:
+                try:
+                    items = {display}
+                    alias.text.upper()
+                except AttributeError:
+                    return 0
+                except TypeError:
+                    return 2
+            return 1
+    ''', optimize=optimize, sanitizers=("address", "undefined"))
 
 
 @pytest.mark.parametrize("optimize", [0, 2])
@@ -499,15 +551,13 @@ STALE_FIELD = '''
         result = ""
         try:
             result += render("value")
-        except Exception:
+        except AttributeError:
             result += "safe"
         box = Box(None)
         if box.number is not None:
             box.clear()
-            try:
-                result += str(box.number + 1)
-            except TypeError:
-                result += "safe"
+            if box.number is None:
+                result += "cleared"
         return result
 '''
 
@@ -518,7 +568,7 @@ def test_stale_optional_field_narrowing_is_checked(tmp_path, optimize):
     library = LLVM().compile_library(STALE_FIELD, tmp_path, entry_point="render", optimize=optimize)
     try:
         assert library.render(None) == "missing"
-        with pytest.raises(LLVMRuntimeError, match="optional field text changed after narrowing") as caught:
+        with pytest.raises(LLVMRuntimeError, match="NoneType.*has no attribute .upper.") as caught:
             library.render("value")
         load_line = textwrap.dedent(STALE_FIELD).splitlines().index("        return box.text.upper()") + 1
         assert f"line {load_line}, in render" in caught.value.native_traceback

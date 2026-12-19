@@ -36,6 +36,8 @@ from .objects import (
     GenericClass,
     Instance,
     Module,
+    StaticCast,
+    is_lexical_super_call,
 )
 from .type_relations import get_type_members
 
@@ -506,11 +508,6 @@ class LifetimeInference:
         function: Function,
     ) -> tuple[Function, ...]:
         receiver = call.func.value if isinstance(call.func, ast.Attribute) else None
-        super_call = (
-            isinstance(receiver, ast.Call)
-            and isinstance(receiver.func, ast.Name)
-            and receiver.func.id == "super"
-        )
         # A call's obj is its result type; value_obj is the actual instance.
         # identity(value).method() must still include reached overrides.
         class_access = isinstance(getattr(receiver, "value_obj", getattr(receiver, "obj", None)), Class)
@@ -519,7 +516,8 @@ class LifetimeInference:
             or not function.is_method
             or function.is_static
             or not isinstance(call.func, ast.Attribute)
-            or super_call
+            or getattr(call.func, "exact_receiver", False)
+            or is_lexical_super_call(receiver)
             or class_access
         ):
             return (function,)
@@ -667,6 +665,13 @@ class LifetimeInference:
                 returned = summary.returned_parameters | declared_returned
                 external = summary.external_parameters | declared_external
                 containment = summary.parameter_containment
+                effects = getattr(call, "call_effects", None)
+                if effects is not None and len(functions) == 1:
+                    names = (["self"] if function.is_method else []) + [p.arg for p in function.params]
+                    if effects.returned is not None:
+                        returned = returned | {names[effects.returned]}
+                    containment += tuple((names[i], names[j]) for i, j in effects.retained
+                                         if (names[i], names[j]) not in containment)
                 if (function.is_property_setter and function.cls is not None
                         and vars(function.cls.py_obj).get("__builtin__", False)):
                     # A builtin accessor's ellipsis body is not proof that its
@@ -1034,9 +1039,11 @@ class LifetimeInference:
             return result
         if isinstance(value, EvaluateOnce):
             return self.origins(value.body)
+        if isinstance(value, StaticCast):
+            # A successful receiver check or cast still aliases its source.
+            return self.origins(value.value)
         if isinstance(value, ast.Call):
-            if (isinstance(value.func, ast.Name) and value.func.id == "super"
-                    and isinstance(getattr(value.func, "obj", None), Class)):
+            if is_lexical_super_call(value):
                 return self.names.get("self", set())
             result = {value} if value in self.container_results else set()
             for argument in self.call_returns.get(value, ()):

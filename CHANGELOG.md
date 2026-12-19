@@ -6,6 +6,11 @@
   and a native Android app backed by Django. A small LLVM executable replays
   the same edits locally.
 
+- JavaScript, JVM and LLVM raise catchable `AttributeError` at lookup on a
+  missing optional receiver. WebAssembly traps on a null reference.
+  Stored-field guards account for aliases and intervening calls. Capture
+  a checked value in a local if the field might change before you use it.
+
 - Android gesture handlers can read the system touch-and-hold delay with
   `long_press_timeout()`, invoke a view's native `performLongClick()`, and
   cancel queued gestures through the native pending-input lifecycle.
@@ -83,8 +88,12 @@
 - JavaScript virtual calls preserve supplied operands when subclass overrides
   change required/defaulted parameter layouts. Runtime defaults remain owned
   by the selected override, with receiver and operand evaluation performed
-  once. Unsupported ambiguous layouts and bound-method convention changes
-  receive diagnostics instead of silently substituting default values.
+  once. Known receivers also preserve keyword evaluation order. Calls through
+  `super()` resolve parent static and class methods on the constructor.
+  Native iterable conversions apply only to the selected host method. PyJS
+  diagnoses unbound instance method references, ambiguous layouts, calling
+  convention changes for bound methods and virtual calls that mix instance
+  methods with class or static methods.
 
 - JavaScript augmented assignments call application `__iadd__` and related
   in-place methods before ordinary binary operators. Mutating methods preserve

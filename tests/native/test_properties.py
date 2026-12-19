@@ -13,6 +13,28 @@ def test_shared_property_getter_contract(tmp_path, optimize):
 
 
 @pytest.mark.parametrize("optimize", [0, 2])
+def test_augmented_field_of_function_named_super_evaluates_receiver_once(tmp_path, optimize):
+    result = LLVM().assert_matches_python('''
+class Box:
+    def __init__(self):
+        self.n = 1
+
+def super() -> Box:
+    print("receiver")
+    return Box()
+
+def rhs() -> int:
+    print("rhs")
+    return 2
+
+def main() -> int:
+    super().n += rhs()
+    return 0
+''', directory=tmp_path, optimize=optimize)
+    assert result.native.stdout == "receiver\nrhs\n"
+
+
+@pytest.mark.parametrize("optimize", [0, 2])
 @pytest.mark.parametrize("storage", ["instance", "slots", "dom"])
 def test_super_field_reads_and_writes_follow_descriptor_semantics(tmp_path, optimize, storage):
     source = '''

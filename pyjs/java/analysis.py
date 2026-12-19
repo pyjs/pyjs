@@ -30,6 +30,7 @@ from pyjs.analysis.objects import (
     Name,
     StaticCast,
     UnionType,
+    is_lexical_super_call,
     resolve_imported,
 )
 from pyjs.analysis.type_relations import is_builtin_class
@@ -176,8 +177,7 @@ class JVMInferenceVisitor(IRInferenceVisitor):
             receiver = result.args[0]
         elif getattr(target, "name", None) == "__str__" and isinstance(result.func, ast.Attribute):
             value = result.func.value
-            if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
-                    and value.func.id == "super"):
+            if not is_lexical_super_call(value):
                 receiver = value
         if receiver is not None:
             self.retain_exception_formatter(result, receiver)

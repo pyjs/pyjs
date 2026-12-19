@@ -1575,6 +1575,23 @@ class _TypeError(_Exception):
 
 
 @js
+class AttributeError(Exception):
+    pass
+
+
+@js.runtime(AttributeError)
+class _AttributeError(_Exception):
+    pass
+
+
+@js
+def require_receiver(value: object, name: str) -> object:
+    if value is None:
+        raise AttributeError("'NoneType' object has no attribute '" + name + "'")
+    return value
+
+
+@js
 class RuntimeError(Exception):
     pass
 

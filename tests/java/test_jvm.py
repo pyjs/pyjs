@@ -935,11 +935,13 @@ def main() -> int:
     assert result.stdout == result.stderr == ""
 
 
-def test_jvm_union_reflection_has_an_explicit_representation_boundary():
-    # Union storage works, but reflected dispatch across unrelated owners
-    # still requires runtime selection of the concrete method.
-    with pytest.raises(JVMUnsupported, match="JVM call to __rsub__ has incompatible arguments"):
-        transpile_jvm(UNION_REFLECTED_ARITHMETIC_CONTRACT.source)
+def test_jvm_union_reflection_selects_the_receiver_after_the_left_operand(tmp_path):
+    contract = UNION_REFLECTED_ARITHMETIC_CONTRACT
+    transpile_jvm(contract.source).write(tmp_path)
+    result = subprocess.run([java(), "-Xverify:all", "-cp", str(tmp_path), "PyjsProgram"],
+                            capture_output=True, text=True, check=False)
+    assert result.stderr == ""
+    assert result.returncode == 0, contract.failure(result.returncode)
 
 
 @pytest.mark.parametrize("contract", [FIELD_ASSIGNMENT_CONTRACT, MAPPING_ASSIGNMENT_CONTRACT,

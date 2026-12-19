@@ -54,6 +54,43 @@ def test_virtual_bindings_use_the_stored_receiver_domain(contract, tmp_path):
     assert_matches_python(contract.source, tmp_path)
 
 
+@pytest.mark.parametrize("domain, base", [
+    ("Middle | Other", ""), ("Other | Middle | None", ""), ("Middle | Other", "(Root)"),
+])
+@pytest.mark.parametrize("argument", ["", "extra=1"])
+def test_inherited_union_binding_checks_only_possible_overrides(tmp_path, domain, base, argument):
+    source = f'''
+class Root:
+    def score(self, extra: int = 1) -> int:
+        return extra
+
+class Middle(Root):
+    pass
+
+class Leaf(Middle):
+    def score(self, extra: int = 1) -> int:
+        return 10 + extra
+
+class Sibling(Root):
+    def score(self, other: int = 2) -> int:
+        return 20 + other
+
+class Other{base}:
+    def score(self, extra: int = 1) -> int:
+        return 30 + extra
+
+def invoke(receiver: {domain}) -> int:
+    return receiver.score({argument})
+
+def main() -> int:
+    return invoke(Middle()) + invoke(Leaf()) + invoke(Other()) + Sibling().score(2)
+'''
+    assert_matches_python(source, tmp_path)
+    wider = source.replace("receiver: " + domain, "receiver: " + domain.replace("Middle", "Root"))
+    with pytest.raises(JVMUnsupported, match="binding in override Sibling.score"):
+        transpile_jvm(wider)
+
+
 @pytest.mark.parametrize("case", ["default", "keyword"])
 def test_virtual_binding_checks_still_include_siblings_inside_the_stored_domain(case):
     source = RECEIVER_DOMAIN_CONTRACTS[case].source

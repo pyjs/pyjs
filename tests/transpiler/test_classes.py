@@ -780,6 +780,38 @@ def test_constructor_and_super_calls_do_not_retain_grandchild_override():
     assert "console.log('grandchild');" not in javascript
 
 
+@pytest.mark.parametrize("selection, virtual", [
+    ("alias = base", False),
+    ("alias = base\nbase = child", False),
+    ("alias = base\nif flag:\n    alias = child", True),
+    ("alias = choose(base, child, flag)", True),
+])
+def test_only_an_exact_receiver_excludes_overrides(selection, virtual):
+    javascript = transpile_line("""
+        @js
+        class Base:
+            def run(self):
+                print("base")
+
+        @js
+        class Child(Base):
+            def run(self):
+                print("child")
+
+        @js
+        def choose(left: Base, right: Base, flag: bool) -> Base:
+            return left if flag else right
+
+        def main(flag: bool):
+            base = Base()
+            child = Child()
+            SELECT
+            alias.run()
+    """.replace("SELECT", selection.replace("\n", "\n            ")))
+    assert "console.log('base');" in javascript
+    assert ("console.log('child');" in javascript) == virtual
+
+
 def test_inherited_builtin_reference_retains_only_compatible_overrides():
     assert_transpile(
         """

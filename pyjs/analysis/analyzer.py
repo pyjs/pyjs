@@ -29,6 +29,7 @@ from .diagnostics import (
     Label,
     describe_type,
 )
+from .field_flow import FieldFlow
 from .generic_inference import (
     infer_representation_variables as infer_generic_representations,
 )
@@ -66,12 +67,12 @@ from .type_relations import (
     contains_json_object_schema,
     contains_type_variable,
     contextual_collection_type,
+    establishes_narrowing,
     generated_method,
     get_type_members,
     inherited_sequence_slot,
     is_builtin_class,
     is_isinstance_match,
-    is_numeric_promotion,
     is_return_type_compatible,
     is_strict_runtime_subclass,
     is_subclass,
@@ -2468,6 +2469,8 @@ class InferenceVisitor(ast.NodeVisitor):
 
     def visit(self, node):
         result = super().visit(node)
+        if self.func.field_flow is not None:
+            self.func.field_flow.record(node, result)
         if isinstance(result, list):
             for replacement in result:
                 if isinstance(replacement, ast.AST):
@@ -2593,6 +2596,20 @@ class InferenceVisitor(ast.NodeVisitor):
                 help="Read declared fields, or compute this value in Python before the native call.",
             )
 
+    def check_invalidated_field(self, field, node, code, message):
+        flow = self.func.field_flow
+        event = flow.invalidated.get(field) if flow is not None else None
+        if isinstance(event, ast.AST) and self.func.source_fragment is not None:
+            self.fail(
+                node, code, message,
+                secondary=(Label(self.func.source_fragment.span(event),
+                                 "this operation may change the guarded field"),),
+                help=(
+                    "Check the field again after this operation, or capture its original "
+                    "value in a local variable before narrowing it."
+                ),
+            )
+
     def resolve_union_attribute(
         self,
         node: ast.Attribute,
@@ -2628,6 +2645,7 @@ class InferenceVisitor(ast.NodeVisitor):
 
         union_name = value_type.to_annotation_str(" | ")
         if missing:
+            message = f"Attribute {node.attr!r} is not defined on every member of {union_name}"
             help_text = (
                 f"Missing from {', '.join(missing)}. Narrow the value with "
                 f"isinstance() before accessing {node.attr!r}."
@@ -2637,12 +2655,9 @@ class InferenceVisitor(ast.NodeVisitor):
                     "Property getters may return a different value on each read. "
                     "Capture the result in a local variable, then narrow that variable."
                 )
-            self.fail(
-                node,
-                DiagnosticCode.UNDEFINED_ATTRIBUTE,
-                f"Attribute {node.attr!r} is not defined on every member of {union_name}",
-                help=help_text,
-            )
+            else:
+                self.check_invalidated_field(node.value, node, DiagnosticCode.UNDEFINED_ATTRIBUTE, message)
+            self.fail(node, DiagnosticCode.UNDEFINED_ATTRIBUTE, message, help=help_text)
         if incompatible or (fields and methods):
             self.fail(
                 node,
@@ -2750,6 +2765,12 @@ class InferenceVisitor(ast.NodeVisitor):
         else:
             # A closure captures storage, not a snapshot of this flow proof.
             value.narrowed_from = analyzed_value_object(original)
+            if isinstance(value_node, ast.Attribute):
+                if self.func.field_flow is None:
+                    self.func.field_flow = FieldFlow(self.func)
+                    self.func.field_flow.record(value_node, original)
+                value.field_guard = value_node
+                self.func.field_flow.guard(narrowed.scope, value_node, value_name)
             representation = narrowed_representation(
                 analyzed_value_type(original),
                 analyzed_representation(original),
@@ -3324,10 +3345,12 @@ class InferenceVisitor(ast.NodeVisitor):
         callable_name = f"{owner}.{function.name}" if owner else function.name
         expected = describe_type(expected_type)
         actual = describe_type(actual_type)
+        message = f"Argument {parameter!r} to {callable_name} expects {expected}, got {actual}"
+        self.check_invalidated_field(source, source, DiagnosticCode.INCOMPATIBLE_ARGUMENT, message)
         self.fail(
             source,
             DiagnosticCode.INCOMPATIBLE_ARGUMENT,
-            f"Argument {parameter!r} to {callable_name} expects {expected}, got {actual}",
+            message,
             help=f"Pass a value compatible with {expected}.",
         )
 
@@ -4010,18 +4033,7 @@ class InferenceVisitor(ast.NodeVisitor):
                 # An assignment through a call does not prove that a later
                 # call returns the same receiver. Existing condition proofs
                 # with no assignment retain their ordinary narrowing rules.
-                initialized = not repeated_call and all(any(
-                    is_return_type_compatible(member, actual)
-                    and not is_numeric_promotion(actual, member)
-                    and not (is_builtin_class(actual, "bool") and is_builtin_class(member, "int"))
-                    for member in get_type_members(expected)
-                ) for actual in get_type_members(assigned[-1]))
-                # object includes None, even without an explicit union member.
-                # Neither it nor NoneType can establish a presence proof.
-                if (any(member.container.scope.is_builtins and member.name in {"NoneType", "object"}
-                        for member in get_type_members(assigned[-1]))
-                        and not any(member is BUILTINS.search("NoneType") for member in get_type_members(expected))):
-                    initialized = False
+                initialized = not repeated_call and establishes_narrowing(assigned[-1], expected)
             elif any(target_name == (name := ast.unparse(node)) or target_name.startswith(name + ".")
                      for node in InferenceVisitor.written_targets([statement])):
                 initialized = False
@@ -4532,6 +4544,8 @@ class InferenceVisitor(ast.NodeVisitor):
                     raise
             if value is not None:
                 value_type = self.apply_literal_type(value, target.obj.cls) or value_type
+            if self.func.field_flow is not None and not target.property_setters:
+                self.func.field_flow.stores[source_target] = value_type
             receiver = analyzed_value_object(target.value)
             if (
                 isinstance(receiver, Instance)
@@ -5576,15 +5590,10 @@ class InferenceVisitor(ast.NodeVisitor):
             # Narrowed field facts are keyed by their source access path. The
             # captured receiver is an alias, so its read needs the same fact;
             # store validation still checks the field's declared type.
-            try:
-                narrowed = self.scope.lookup(ast.unparse(node.target))
-            except NameError:
-                pass
-            else:
-                if isinstance(narrowed, Instance):
-                    self.scope.add(narrowed.reassign(
-                        ast.unparse(write_target), self.scope, self.func,
-                    ))
+            if isinstance(target, Attribute) and getattr(target.obj, "field_guard", None) is not None:
+                captured = target.obj.reassign(ast.unparse(write_target), self.scope, self.func)
+                captured.field_guard = None
+                self.scope.add(captured)
         read_target = copy(write_target)
         read_target.ctx = ast.Load()
         bin_op_value = ast.BinOp(
@@ -5654,6 +5663,15 @@ class InferenceVisitor(ast.NodeVisitor):
 
     def resolve_implicit_attribute(self, node, value):
         return analyzed_value_type(value).find(node.attr)
+
+    def checked_receiver(self, node, value, optional, present):
+        obj = present("$receiver", self.scope, self.func)
+        apply_representation(obj, narrowed_representation(optional, analyzed_representation(value), present))
+        helper = None
+        if _ACTIVE_ENVIRONMENT.get().name == "js":
+            check = resolve_imported(python_builtins.require_receiver, self.module)
+            helper = Name(check, runtime_dependency=check)
+        return ast.copy_location(CheckedReceiver(obj, value, node.attr, helper), node.value)
 
     def visit_Attribute(self, node: ast.Attribute):
         value = self.visit(node.value)
@@ -5736,6 +5754,14 @@ class InferenceVisitor(ast.NodeVisitor):
                     help="Access the attribute through a concrete value instead.",
                 )
         union_type = self.receiver_union(value_obj)
+        if (union_type is not None and not getattr(node, "class_lookup", False)
+                and not (node.attr.startswith("__") and node.attr.endswith("__"))
+                and BUILTINS.search("NoneType") in union_type.types):
+            present = UnionType(types=[member for member in union_type.types
+                                       if member is not BUILTINS.search("NoneType")]).type
+            value = self.checked_receiver(node, value, union_type, present)
+            value_obj = value.obj
+            union_type = self.receiver_union(value_obj)
         if node.attr in {
             "__getitem__",
             "__slice__",
@@ -5787,7 +5813,8 @@ class InferenceVisitor(ast.NodeVisitor):
                         )
             else:
                 try:
-                    attr = self.scope.lookup(ast.unparse(node))
+                    flow = self.func.field_flow
+                    attr = flow.lookup(self.scope, node) if flow is not None else self.scope.lookup(ast.unparse(node))
                     if getattr(attr, "narrowed_from", None) is not None:
                         # Attribute proofs describe stored fields, not fresh
                         # getter results. Preserve the descriptor's own type.
@@ -5883,6 +5910,10 @@ class InferenceVisitor(ast.NodeVisitor):
                     self.fail_portable_float_operation(node, operation)
                 cls = value_obj.cls if isinstance(value_obj, Instance) else value_obj
                 self.check_opaque_library_attribute(node, cls)
+                self.check_invalidated_field(
+                    node.value, node, DiagnosticCode.UNDEFINED_ATTRIBUTE,
+                    f"Attribute {node.attr!r} is not defined on {cls.name!r}",
+                )
                 can_define = isinstance(value_obj, Instance) and not (
                     cls.container.scope.is_builtins
                     or is_native_for(
@@ -6033,6 +6064,15 @@ class InferenceVisitor(ast.NodeVisitor):
                     parameters=tuple(getattr(param, "representation", None) for param in attr.params),
                     result=result_representation,
                 ))
+            if (not union_functions and attr.is_method
+                    and isinstance(node.value, ast.Name) and isinstance(value_obj, Instance)
+                    and isinstance(value_obj.cls, Class) and value_obj.cls.subclasses
+                    and not value_obj.cls.container.scope.is_builtins):
+                if self.func.field_flow is None:
+                    self.func.field_flow = FieldFlow(self.func)
+                flow = self.func.field_flow
+                owner = flow.exact_class(flow.origin(node.value))
+                attribute.exact_receiver = owner is not None and owner.find_attrs(node.attr) is attr
             runtime_dependency = self.function_reference(attr, node)
             if runtime_dependency is not None:
                 return RuntimeFunctionReference(
@@ -6053,9 +6093,18 @@ class InferenceVisitor(ast.NodeVisitor):
         except NameError:
             self.fail_name_lookup(node)
         if node.id == "super":
-            return Name(value, id="super")
+            name = Name(value, id="super")
+            owner = self.func
+            while isinstance(owner, Function):
+                if owner.cls is not None:
+                    name.lexical_super = value is owner.cls.super
+                    break
+                owner = owner.container
+            return name
         elif node.id == "cls" and self.func.cls == value:
-            return Name(value, id="this")
+            name = Name(value, id="this")
+            name.class_receiver = True
+            return name
         name = value.name
         if node.id != value.name and not getattr(value.py_obj, "__builtin__", False):
             module = (
@@ -8930,10 +8979,7 @@ class InferenceVisitor(ast.NodeVisitor):
                 # must not suppress contextual callback typing.
                 and not call_target.container.scope.is_builtins
                 and not is_client_model_type(call_target)
-                and not (
-                    isinstance(node.func, ast.Name)
-                    and node.func.id == "super"
-                )
+                and not (isinstance(func, Name) and func.lexical_super)
             ):
                 called_function = (
                     call_target.inline_constructor
@@ -9218,12 +9264,7 @@ class InferenceVisitor(ast.NodeVisitor):
         overloads, semantic_overloads, signature_function = (
             self.initial_call_signature(node, called_function)
         )
-        is_super_method_call = (
-            isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Call)
-            and isinstance(node.func.value.func, ast.Name)
-            and node.func.value.func.id == "super"
-        )
+        is_super_method_call = isinstance(func, ast.Attribute) and is_lexical_super_call(func.value)
         generated_dataclass_init = (
             self.func.name == "__init__"
             and self.func.cls is not None
@@ -12767,7 +12808,7 @@ class InferenceVisitor(ast.NodeVisitor):
             # Implicit protocol lookup does not forward through this proxy;
             # explicit super().__contains__(value) remains a base-method call.
             if (index and isinstance(node.ops[index - 1], (ast.In, ast.NotIn))
-                    and is_lexical_super_call(operand, self.func)):
+                    and is_lexical_super_call(operand)):
                 self.fail(
                     source,
                     DiagnosticCode.UNSUPPORTED_SYNTAX,
@@ -16160,36 +16201,28 @@ class CallGraphVisitor(ast.NodeVisitor):
         return False
 
     @staticmethod
-    def is_virtual_method_reference(node):
-        if not isinstance(node, ast.Attribute) or not node.obj.is_method:
-            return False
-        receiver = node.value
-        if isinstance(receiver, Name) and isinstance(receiver.obj, Class):
-            return False
+    def fixed_lookup(receiver):
+        # Base and Base() select a fixed class, as does a lexical super
+        # lookup. Neither cls nor cls() is fixed in an inherited method.
         if isinstance(receiver, Call):
-            if isinstance(receiver.func, Name) and receiver.func.id == "super":
+            target = receiver.func
+            if isinstance(target.obj, CallableClass):
                 return False
-            if isinstance(receiver.func.obj, Class) and not isinstance(receiver.func.obj, CallableClass):
-                # A callable result is represented by CallableClass too, but
-                # invoking it does not construct an exact instance of its
-                # declared return type. Preserve virtual dispatch on the result.
-                return False
-        return True
+        elif isinstance(receiver, Name):
+            target = receiver
+        else:
+            return False
+        return isinstance(target.obj, Class) and not (isinstance(target, Name) and target.class_receiver)
 
-    @staticmethod
-    def is_virtual_field_reference(node):
-        if not (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.obj, Instance)
-            and field_owner(node.obj) is not None
-        ):
-            return False
-        receiver = node.value
-        if isinstance(receiver, Name) and isinstance(receiver.obj, Class):
-            return False
-        if isinstance(receiver, Call) and isinstance(receiver.func.obj, Class):
-            return False
-        return True
+    @classmethod
+    def is_virtual_method_reference(cls, node):
+        return (isinstance(node, ast.Attribute) and node.obj.is_method
+                and not getattr(node, "exact_receiver", False)
+                and not cls.fixed_lookup(node.value))
+
+    def is_virtual_field_reference(self, node):
+        return (isinstance(node, ast.Attribute) and isinstance(node.obj, Instance)
+                and field_owner(node.obj) is not None and not self.fixed_lookup(node.value))
 
     def isolated_visit(self, func: Function):
         assert isinstance(func, Function)
@@ -16677,12 +16710,7 @@ class HydrationGraphVisitor(ast.NodeVisitor):
         func = node.value.func
         if not isinstance(func, Attribute):
             return
-        if (
-            func.attr == "__init__"
-            and isinstance(func.value, Call)
-            and isinstance(func.value.func, Name)
-            and func.value.func.id == "super"
-        ):
+        if func.attr == "__init__" and is_lexical_super_call(func.value):
             parent = self.func.cls.super
             if parent is not None:
                 init = parent.find("__init__")
@@ -17073,6 +17101,7 @@ def annotate_types(parent: Object):
                             raise RuntimeError("flow widening must make progress")
                         names.update(invalid)
                 func.is_analyzed = True
+                func.field_flow = None
             except DependencyError as e:
                 if isinstance(e.class_or_func, Class):
                     module = func.cls.container if func.is_method else func.container

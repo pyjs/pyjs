@@ -334,11 +334,25 @@ override changes required parameters to defaults, including renamed
 positional operands. Omitted values use the runtime method's defaults. Calls
 that already route supplied operands correctly and preserve their evaluation
 order remain direct, including overrides that add unused optional parameters.
-This adaptation supports fixed ordinary instance-method parameters. Ambiguous
-same-arity layouts, argument unpacking and variable-length signatures report
-compilation diagnostics when their calling conventions differ. Bound method
-values with differing required-parameter counts need a fixed-arity wrapper
-that calls the method directly.
+For fixed parameters on instance, class and static methods, PyJS evaluates
+keyword arguments in source order even when the exact method is known.
+Access instance methods through an instance. If the receiver can vary,
+PyJS rejects overrides that switch between an instance method and a class
+or static method. JavaScript looks them up on different objects. Class and
+static methods can override each other.
+
+Ambiguous same-arity layouts, argument unpacking and variable-length signatures
+report compilation diagnostics when their calling conventions differ. Bound
+method values with differing required-parameter counts need a fixed-arity
+wrapper that calls the method directly.
+
+A native JavaScript method accepting an `Iterable` needs dictionary keys.
+A Python override may iterate the dictionary more than once. If both
+methods have the same arity, PyJS can reject a call that passes a dictionary
+because it can't tell which conversion to use. A direct `Host().read(data)`
+selects the host method. With `host = Host()`, PyJS may also consider
+reachable overrides because a native constructor can return an existing
+object. Pass `list(data)` if both methods only need the keys.
 
 Node provisioning uses [sdkmgr](https://github.com/pyjs/sdkmgr), which reuses
 mise or nvm and installs the requested version only when necessary. Explicit
@@ -704,8 +718,32 @@ if value is not None:
 ```
 
 This also applies to fields reached through a property, such as
-`item.current_record.name`. Ordinary stored fields and captured locals retain
-normal flow narrowing. Getter calls are not cached or removed.
+`item.current_record.name`. Getter calls are not cached or removed.
+
+For ordinary stored fields, PyJS tracks simple aliases, distinct fresh
+instances and writes through small helper functions. If an intervening
+operation might change the field, the next read uses its declared type.
+For example, appending to a built-in list preserves the check, but building
+a dictionary with a custom key can invoke `__hash__` or `__eq__`. The
+analyzer also falls back to the declared type when a helper is too complex
+to analyze or the intervening code exceeds its tracking budget.
+Capture the value in a local to keep using the original across a mutation:
+
+```python
+item = box.item
+if isinstance(item, Published):
+    box.replace()
+    item.share()
+```
+
+Attribute access on `T | None` checks the receiver at runtime. If it is
+`None`, PyJS raises `AttributeError` before evaluating method arguments.
+An assignment evaluates its right-hand side first, as in Python. This
+rule does not allow passing `None` to a function expecting `T`. Other
+union members must all support the operation. PyJS retains overrides
+for possible receiver types unless it can prove the exact implementation.
+Direct WebAssembly supports the lookup check on nullable references, but
+traps on a missing receiver because it has no Python exception handlers.
 
 ### Operator overloading
 

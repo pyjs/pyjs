@@ -136,7 +136,7 @@ def swap(holder: Holder, value: Left | Panel) -> None: holder.value = value
 ''', "        ", '''    holder = Holder(Left())
     if isinstance(holder.value, Left):
         swap(holder, panel)
-''', "holder.value"),
+''', "cast(Left, holder.value)"),
     "generator": ('''
 def generate(items: list[object]) -> Iterator[Left]:
     for item in items:

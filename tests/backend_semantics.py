@@ -170,6 +170,282 @@ def _contract(imports, function_name, setup, checks, *, integer_type="int"):
     )
 
 
+FIELD_FLOW_CONTRACT = _contract(
+    '''
+    from pyjs import js
+
+    @js
+    class Published:
+        def read(self) -> int:
+            return 11
+
+        def share(self) -> int:
+            return 7
+
+    @js
+    class Draft:
+        def read(self) -> int:
+            return 22
+
+    @js
+    class Box:
+        def __init__(self, item: Published | Draft):
+            self.item = item
+
+        def replace(self) -> None:
+            self.item = Draft()
+
+        def observe(self) -> int:
+            return 5
+
+    @js
+    def replace(box: Box) -> int:
+        box.replace()
+        return 1
+
+    @js
+    def identify(box: Box) -> Box:
+        return box
+
+    @js
+    def watch(box: Box) -> int:
+        return box.observe()
+
+    @js
+    class LiveBox(Box):
+        def observe(self) -> int:
+            return self.item.read()
+
+    @js
+    def super(box: Box) -> Box:
+        return box
+
+    @js
+    def combine(left: int, right: int) -> int:
+        return left + right
+
+    @js
+    class Counter:
+        def __init__(self, n: int | None):
+            self.n = n
+
+        def count(self) -> int:
+            if self.n is None:
+                self.n = 4
+            if self.n == 3:
+                self.n = 5
+            return self.n + 1
+    ''',
+    "field_flow",
+    '''
+    box = Box(Published())
+    other = Box(Published())
+    alias = box
+    writer = alias
+    separate = other
+    first = 0
+    saved = 0
+    replaced = 0
+    if isinstance(box.item, Published):
+        replace(separate)
+        observed = watch(box)
+        item = box.item
+        reader = identify(alias)
+        first = reader.item.share() + observed
+        replace(writer)
+        replaced = box.item.read()
+        saved = item.share()
+    second = Box(Published())
+    together = 0
+    if isinstance(second.item, Published):
+        together = combine(replace(second), second.item.read())
+    third = Box(Published())
+    total = 0
+    if isinstance(third.item, Published):
+        for index in range(2):
+            total += third.item.read()
+            third.replace()
+    count = Counter(None).count() + Counter(3).count() + Counter(1).count()
+    initialized = 0
+    for counter in [Counter(None), Counter(3)]:
+        if counter.n is None:
+            counter.n = 4
+        initialized += counter.n + 1
+    ''',
+    [
+        ("distinct fresh owner and read-only call", "first != 12"),
+        ("captured item keeps its own proof", "saved != 7"),
+        ("alias chain writes the original field", "replaced != 22"),
+        ("earlier argument replaces the receiver", "together != 23"),
+        ("loop back edge reaches the next read", "total != 33"),
+        ("compatible field assignments at a join", "count != 13"),
+        ("initialize a field on each loop target", "initialized != 9"),
+        ("ordinary function named super keeps virtual dispatch", "super(LiveBox(Draft())).observe() != 22"),
+    ],
+)
+
+
+NULLABLE_RECEIVER_CONTRACT = _contract(
+    '''
+    from pyjs import js
+
+    @js
+    class Published:
+        def score(self, extra: int) -> int:
+            return 10 + extra
+
+    @js
+    class Draft:
+        def score(self, extra: int) -> int:
+            return 20 + extra
+
+    @js
+    class Source:
+        def __init__(self):
+            self.calls = 0
+
+        def read(self, value: Published | Draft | None) -> Published | Draft | None:
+            self.calls = self.calls * 10 + 1
+            return value
+
+        def argument(self) -> int:
+            self.calls = self.calls * 10 + 2
+            return 3
+
+    @js
+    def invoke(source: Source, value: Published | Draft | None) -> int:
+        try:
+            return source.read(value).score(source.argument())
+        except AttributeError:
+            return 1
+
+    @js
+    class Profile:
+        def __init__(self):
+            self.rank = 3
+
+        def update(self, value: int) -> None:
+            self.rank = value
+
+    @js
+    class User:
+        def __init__(self, profile: Profile | None):
+            self.stored = profile
+            self.events = 0
+
+        @property
+        def profile(self) -> Profile | None:
+            self.events = self.events * 10 + 1
+            return self.stored
+
+        def expensive(self) -> int:
+            self.events = self.events * 10 + 2
+            return 9
+
+        def clear(self) -> None:
+            self.stored = None
+
+    @js
+    class Base:
+        def identity(self) -> "Base":
+            return self
+
+        def read(self) -> int:
+            return 8
+
+        def perform(self, user: User) -> None:
+            self.reset(user)
+
+        def reset(self, user: User) -> None:
+            pass
+
+    @js
+    class Child(Base):
+        def read(self) -> int:
+            return 17
+
+        def via_alias(self) -> int:
+            alias = super().identity()
+            return alias.read()
+
+        def reset(self, user: User) -> None:
+            user.stored = None
+
+        def check(self, user: User) -> int:
+            alias = user
+            if user.stored is not None:
+                super().perform(alias)
+                try:
+                    return user.stored.rank
+                except AttributeError:
+                    return 1
+            return 0
+    ''',
+    "nullable_receivers",
+    '''
+    source = Source()
+    published = invoke(source, Published())
+    draft = invoke(source, Draft())
+    missing = invoke(source, None)
+    user = User(Profile())
+    user.profile.update(user.expensive())
+    calls = user.events
+    user.events = 0
+    user.profile.rank = user.expensive()
+    store = user.events
+    user.events = 0
+    user.profile.rank += user.expensive()
+    augmented = user.events
+    rank = user.profile.rank
+    captured = user.stored
+    failed = 0
+    if user.stored is not None:
+        alias = user
+        alias.clear()
+        try:
+            user.stored.update(user.expensive())
+        except AttributeError as error:
+            if str(error) == "'NoneType' object has no attribute 'update'":
+                failed += 1
+    user.events = 0
+    try:
+        user.profile.update(user.expensive())
+    except AttributeError:
+        failed += 1
+    missing_call = user.events
+    user.events = 0
+    try:
+        user.profile.rank = user.expensive()
+    except AttributeError:
+        failed += 1
+    missing_store = user.events
+    user.events = 0
+    try:
+        user.profile.rank += user.expensive()
+    except AttributeError:
+        failed += 1
+    missing_augmented = user.events
+    try:
+        rank += user.profile.rank
+    except AttributeError:
+        failed += 1
+    via_alias = Child().via_alias()
+    cleared = Child().check(User(Profile()))
+    ''',
+    [
+        ("lookup before call arguments", "calls != 12 or missing_call != 1"),
+        ("nullable union dispatch", "published != 13 or draft != 23 or missing != 1"),
+        ("evaluate each receiver and only the selected arguments once", "source.calls != 12121"),
+        ("store evaluates RHS before receiver", "store != 21 or missing_store != 21"),
+        ("augmented store reads once before RHS", "augmented != 12 or missing_augmented != 1"),
+        ("missing attributes are catchable", "failed != 5"),
+        ("capture survives owner mutation", "captured.rank != 18 or rank != 18"),
+        ("returning self through super preserves the child", "via_alias != 17"),
+        ("parent call can mutate through a child override", "cleared != 1"),
+    ],
+)
+
+
 MIXED_TRUTH_CONDITION_CONTRACT = _contract(
     '''
     from pyjs import js
@@ -4398,10 +4674,10 @@ REPLACED_RECEIVER_CONTRACTS = {
 
             def reset(self) -> None:
                 self.item = StoredBase()
-        ''') + dedent('''
+        ''') + dedent(f'''
         @js
         def consume(holder: Holder, replace: bool) -> int:
-            item: StoredBase = StoredBase()
+            item: {"StoredBase | None" if name.startswith("nullable_") else "StoredBase"} = StoredBase()
             if isinstance(holder.item, StoredChild):
                 if replace:
                     holder.reset()

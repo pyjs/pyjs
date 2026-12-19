@@ -56,6 +56,11 @@ class TypeWriter(_Unparser):
     def visit_StaticCast(self, node):
         self.traverse(node.value)
 
+    def visit_CheckedReceiver(self, node):
+        self.write("$require_receiver(")
+        self.traverse(node.value)
+        self.write(f", {node.attribute!r})")
+
     def visit_ResultProjection(self, node):
         self.write("project_result[")
         self.traverse(node.obj.annotation)
