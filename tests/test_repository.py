@@ -115,6 +115,7 @@ def test_examples_test_extra_can_collect_every_shipped_example():
     extras = project["project"]["optional-dependencies"]
 
     assert set(extras["store"]).issubset(extras["test"])
+    assert set(extras["todo"]).issubset(extras["test"])
     assert "pytest>=9.0" in extras["test"]
 
 

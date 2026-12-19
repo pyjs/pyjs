@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The Tasks example shares offline editing and sync logic between a browser
+  and a native Android app backed by Django. A small LLVM executable replays
+  the same edits locally.
+
 - JavaScript, JVM and LLVM raise catchable `AttributeError` at lookup on a
   missing optional receiver. WebAssembly traps on a null reference.
   Stored-field guards account for aliases and intervening calls. Capture

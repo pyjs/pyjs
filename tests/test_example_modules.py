@@ -12,6 +12,7 @@ WEB_EXAMPLES = (
     "examples.counter",
     "examples.notes.web",
     "examples.space_invaders.space_invaders",
+    "examples.todo.web",
 )
 
 

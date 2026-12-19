@@ -621,11 +621,15 @@ test = [
     { name = "pytest" },
     { name = "uvicorn" },
 ]
+todo = [
+    { name = "django" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "django", marker = "extra == 'store'", specifier = ">=6.0,<6.2" },
     { name = "django", marker = "extra == 'test'", specifier = ">=6.0,<6.2" },
+    { name = "django", marker = "extra == 'todo'", specifier = ">=6.0,<6.2" },
     { name = "pydantic", marker = "extra == 'store'", specifier = ">=2,<3" },
     { name = "pydantic", marker = "extra == 'test'", specifier = ">=2,<3" },
     { name = "pyjs", editable = "." },
@@ -635,7 +639,7 @@ requires-dist = [
     { name = "uvicorn", marker = "extra == 'store'", specifier = ">=0.52,<1" },
     { name = "uvicorn", marker = "extra == 'test'", specifier = ">=0.52,<1" },
 ]
-provides-extras = ["store", "test"]
+provides-extras = ["todo", "store", "test"]
 
 [[package]]
 name = "pyjs-extras"
