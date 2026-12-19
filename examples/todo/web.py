@@ -3,10 +3,10 @@ from typing import Literal, cast
 from pyjs import js
 from pyjs.server.django import DjangoFetchTransport
 from pyjs.web.crypto import crypto
-from pyjs.web.dom import localStorage
+from pyjs.web.dom import localStorage, window
 from pyjs.web.domx import CustomElement, form, h1, p, ref, tag, tw
 from pyjs.web.events import Event
-from pyjs.web.html import HTMLInputElement
+from pyjs.web.html import HTMLInputElement, PageTransitionEvent
 from pyjs.web.ui.button import Button
 from pyjs.web.ui.card import Card, CardAction, CardContent, CardDescription, CardHeader
 from pyjs.web.ui.checkbox import Checkbox, CheckboxTarget
@@ -80,6 +80,29 @@ class TodoApp(CustomElement):
 
     def initialize(self):
         self.editor = Editor()
+        self.restore()
+        self.reconnected()
+
+    def reconnected(self):
+        window.addEventListener("pagehide", self)
+        window.addEventListener("pageshow", self)
+
+    def disconnected(self):
+        window.removeEventListener("pagehide", self)
+        window.removeEventListener("pageshow", self)
+
+    def handleEvent(self, event: PageTransitionEvent):
+        if not event.persisted:
+            return
+        if event.type == "pagehide":
+            # Retire the editor before a suspended sync can finish on return.
+            self.editor = Editor()
+        else:
+            self.cancel(event)
+            self.removeAttribute("inert")
+            self.restore()
+
+    def restore(self):
         self.editor.restore(localStorage.getItem("todo-journal") or "")
         self.render()
 
@@ -136,20 +159,26 @@ class TodoApp(CustomElement):
         cast(HTMLInputElement, self.input.element).focus()
 
     async def sync(self, event: Event):
-        if self.editor.busy or self.editor.editing:
+        editor = self.editor
+        if editor.busy or editor.editing:
             return
-        self.editor.busy = True
+        editor.busy = True
         self.setAttribute("inert", "")
         self.status.textContent = "Syncing…"
         try:
             api = TodoAPI(transport=DjangoFetchTransport(), timeout_ms=5000)
-            self.editor.journal = await synchronize(self.editor.journal, api)
-            self.persist()
+            journal = await synchronize(editor.journal, api)
         except Exception:
+            journal = None
+        if editor is not self.editor:
+            return
+        editor.busy = False
+        self.removeAttribute("inert")
+        if journal is None:
             self.status.textContent = "Sync failed. Changes kept. Try again."
-        finally:
-            self.editor.busy = False
-            self.removeAttribute("inert")
+            return
+        editor.journal = journal
+        self.persist()
 
 
 def main():

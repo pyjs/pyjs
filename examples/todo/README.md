@@ -48,6 +48,11 @@ tab per browser profile. Load the page before going offline. Sync is manual
 and returns the entire edit history. The SQLite database defaults to
 `build/todo/tasks.sqlite3`; set `PYJS_TODO_DB` to choose a different file.
 
+Keep task titles short and sync regularly. The demo sends all pending edits
+in a single request. If that request exceeds Django's default 2.5 MiB limit,
+sync will keep failing. Deleting a task queues another edit and leaves the
+original title in the batch.
+
 ## Native replay
 
 With Clang installed, compile the same task logic into a local executable:
